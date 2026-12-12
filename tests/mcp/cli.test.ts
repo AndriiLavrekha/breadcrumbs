@@ -178,7 +178,7 @@ describe("provider install contract", () => {
     expect(await fs.readFile(config, "utf8")).toBe(old);
     await expect(fs.stat(skill)).rejects.toMatchObject({ code: "ENOENT" });
     await installAgent(options);
-    const upgraded = old.replace("github:AndriiLavrekha/breadcrumbs", pinned).replace('npm_config_allow_git = "all"\r\n', "");
+    const upgraded = old.replace("github:AndriiLavrekha/breadcrumbs", pinned).replace('npm_config_allow_git = "all"', 'npm_config_allow_remote = "root"');
     expect(await fs.readFile(config, "utf8")).toBe(upgraded.replace("C:/old", "C:/new"));
     await installAgent({ ...options, roots: "C:/old" });
     expect(await fs.readFile(config, "utf8")).toBe(upgraded);
@@ -224,18 +224,41 @@ describe("provider install contract", () => {
     const legacy = "github:AndriiLavrekha/breadcrumbs";
     const memory = await fs.readFile(files.bootstrap, "utf8");
     const config = await fs.readFile(files.mcpConfig, "utf8");
-    await fs.writeFile(files.bootstrap, memory.replaceAll(pinned, legacy));
+    await fs.writeFile(files.bootstrap, memory.replaceAll(pinned, legacy).replaceAll(" --allow-remote=root", ""));
     if (agent === "claude") {
       const old = JSON.parse(config.replace(pinned, legacy));
+      delete old.mcpServers.breadcrumbs.env.npm_config_allow_remote;
       old.mcpServers.breadcrumbs.env.npm_config_allow_git = "all";
       await fs.writeFile(files.mcpConfig, JSON.stringify(old));
     } else {
       await fs.writeFile(files.mcpConfig, config.replace(pinned, legacy)
-        .replace("# breadcrumbs:mcp:end", 'npm_config_allow_git = "all"\n# breadcrumbs:mcp:end'));
+        .replace('npm_config_allow_remote = "root"', 'npm_config_allow_git = "all"'));
     }
     await installAgent(options);
     expect(await fs.readFile(files.bootstrap, "utf8")).toBe(memory);
     expect(await fs.readFile(files.mcpConfig, "utf8")).toBe(config);
+  });
+
+  it.each(["claude", "codex"] as const)("migrates the %s RC1 tarball configuration on npm 12", async (agent) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-rc1-"));
+    const options = { homeDir, agent, roots: "C:/sample" };
+    await installAgent(options);
+    const { files } = await readStatus(options);
+    const previous = "https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz";
+    for (const file of [files.bootstrap, files.mcpConfig]) {
+      const current = await fs.readFile(file, "utf8");
+      const old = current.replaceAll(pinned, previous).replaceAll(" --allow-remote=root", "")
+        .replace('npm_config_allow_remote = "root"\n', "")
+        .replace(/,\n +"npm_config_allow_remote": "root"/, "");
+      expect(old).toContain(previous);
+      expect(old).not.toContain("allow_remote");
+      await fs.writeFile(file, old);
+    }
+    await installAgent(options);
+    expect(await fs.readFile(files.bootstrap, "utf8")).toContain(`--allow-remote=root --package=${pinned}`);
+    const config = await fs.readFile(files.mcpConfig, "utf8");
+    expect(config).toContain(pinned);
+    expect(config).toContain("npm_config_allow_remote");
   });
 
   it("preserves user-created server entries with a conflicting name", async () => {
@@ -583,12 +606,13 @@ describe("npm CLI", () => {
     expect(result.writtenFiles).toEqual([claudeMemory, claudeConfig]);
     expect(markdown).toContain("This project is not initialized with Breadcrumbs");
     expect(markdown).toContain("Only initialize after the user says yes");
-    expect(markdown).toContain(`npx --package=${pinned} breadcrumbs init`);
+    expect(markdown).toContain(`npx --allow-remote=root --package=${pinned} breadcrumbs init`);
     expect(config.mcpServers["breadcrumbs"]).toEqual({
       type: "stdio",
       command: "npx",
       args: ["-y", pinned, "mcp"],
       env: {
+        npm_config_allow_remote: "root",
         PROJECT_PROGRESS_ROOTS: path.resolve("C:/repo").replace(/\\/g, "/")
       }
     });
@@ -612,6 +636,7 @@ describe("npm CLI", () => {
     expect(configToml).toContain("[mcp_servers.breadcrumbs]");
     expect(configToml).toContain(`args = ["-y", "${pinned}", "mcp"]`);
     expect(configToml).toContain('PROJECT_PROGRESS_ROOTS = "C:/one;C:/two"');
+    expect(configToml).toContain('npm_config_allow_remote = "root"');
     expect(configToml).not.toContain("npm_config_allow_git");
   });
 
@@ -665,6 +690,7 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
+          "npm_config_allow_remote=root",
           "--args",
           "-y",
           pinned,
@@ -720,6 +746,7 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
+          "npm_config_allow_remote=root",
           "--args",
           "-y",
           pinned,
@@ -878,6 +905,7 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
+          "npm_config_allow_remote=root",
           "--args",
           "-y",
           pinned,
@@ -948,6 +976,7 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
+          "npm_config_allow_remote=root",
           "--args",
           "-y",
           pinned,
@@ -978,7 +1007,7 @@ describe("npm CLI", () => {
           stdout:
             mcpListCount === 1
               ? "NAME STATUS\nother enabled\n"
-              : "  Name             Transport                      Tools        Status\n  ──────────────── ────────────────────────────── ──────────── ──────────\n  breadcrumbs      npx -y github:AndriiLavre...   all          ✗ disabled\n",
+              : "  MCP Servers:\n\n  Name             Transport                      Tools        Status\n  ──────────────── ────────────────────────────── ──────────── ──────────\n  breadcrumbs      npx -y github:AndriiLavre...   all          ✗ disabled\n",
           stderr: ""
         };
       }
@@ -1057,6 +1086,7 @@ describe("npm CLI", () => {
   });
 
   it.each([
+    ["Hermes 0.23.4 title and blank separator", "  MCP Servers:\n\n  Name   Transport   Tools   Status\n  ───    ─────       ───    ───\n  breadcrumbs  npx  all  ✓ enabled\n", true],
     ["box table, enabled", "│ Name │ Status │\n│ breadcrumbs │ ✓ enabled │\n", true],
     ["box table, disabled", "│ Name │ Status │\n│ breadcrumbs │ ✗ disabled │\n", false],
     ["title above header is not a server", "MCP Servers\n\nName Status\nother enabled\n", false],
@@ -1302,6 +1332,7 @@ describe("npm CLI", () => {
       command: "npx",
       args: ["-y", pinned, "mcp"],
       env: {
+        npm_config_allow_remote: "root",
         PROJECT_PROGRESS_ROOTS: "C:/repo"
       }
     });

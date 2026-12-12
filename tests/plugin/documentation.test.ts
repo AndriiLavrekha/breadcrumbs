@@ -13,7 +13,7 @@ describe("release documentation", () => {
     const url = `https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v${version}/andriilavrekha-breadcrumbs-${version}.tgz`;
     for (const file of ["README.md", "TESTING.md"]) {
       const guide = readFileSync(file, "utf8");
-      const sources = [...guide.matchAll(/(?:npx --package=|npm install -g )([^\s`]+)/g)].map((match) => match[1]);
+      const sources = [...guide.matchAll(/(?:npx --allow-remote=root --package=|npm install -g --allow-remote=root )([^\s`]+)/g)].map((match) => match[1]);
       expect(sources.length, file).toBeGreaterThan(0);
       expect([...new Set(sources)], file).toEqual([url]);
     }

@@ -2,6 +2,14 @@
 
 Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is green, and every check in [`MANUAL_TESTING.md`](MANUAL_TESTING.md) has a recorded result for Claude Code, Codex CLI, Antigravity and Hermes Agent.
 
+## Breadcrumbs v0.9.0-rc.2
+
+The [RC1 matrix](#breadcrumbs-v090-rc1) below covers the shared runtime. RC2 changes the CLI-managed server environment, the Hermes list parser, and the install examples. Host checks that were partial remain partial until repeated in interactive sessions.
+
+- **M1, Hermes.** The published RC1 artifact worked with npm 11.19.0. Hermes used npm 12.2.2, which rejected its URL with `EALLOWREMOTE`. Hermes saved a disabled server and the blank line after its table title hid the entry from the installer. Repeating the check with the corrected installer and the public RC1 asset produced an enabled server. The retry used `npm_config_allow_remote=root` only for that server.
+- **U1, Claude and Codex.** Regression tests exercise replacement of RC1 and earlier managed settings and rejection of modified blocks. The CLI continues to preserve existing project data.
+- **M2 through M5, H1 through H11 and U2.** See the [candidate evidence](#candidate-evidence). Release checks include the offline tarball and adapter suites. Live interactive behavior was not re-certified for every host.
+
 ## Breadcrumbs v0.9.0-rc.1
 
 Windows checks used Claude Code 2.1.346, Codex CLI 0.177.3, Antigravity 1.5.29 and Hermes 0.23.4. The table distinguishes live model behavior from package and adapter checks. [Evidence and remaining checks](#candidate-evidence) apply to all partial results.

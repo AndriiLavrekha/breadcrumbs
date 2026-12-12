@@ -92,6 +92,7 @@ function parseHermesMcpServers(output: string): Map<string, { enabled: boolean }
   const servers = new Map<string, { enabled: boolean }>();
   for (const line of stripAnsi(output).split(/\r?\n/)) {
     const trimmed = line.trim();
+    if (/^MCP Servers:?$/i.test(trimmed)) continue;
     if (!trimmed) {
       // A blank line after the rows ends the table, so footer text is never read as a server.
       if (servers.size > 0) break;
@@ -187,6 +188,7 @@ export async function installHermes(options: InstallOptions, roots: string): Pro
       "npx",
       "--env",
       `PROJECT_PROGRESS_ROOTS=${roots}`,
+      "npm_config_allow_remote=root",
       "--args",
       "-y",
       PACKAGE_SPEC,
