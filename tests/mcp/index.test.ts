@@ -92,6 +92,17 @@ describe("project index", () => {
     await expect(fs.access(indexMarkdownPath(homeDir))).rejects.toThrow();
   });
 
+  it("treats backslash and forward-slash spellings of one progress path as one project", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-index-"));
+
+    await upsertIndexedProject(summary({ progressPath: "C:\\repo\\project-progress\\Progress.md" }), { homeDir });
+    await upsertIndexedProject(summary({ nextAction: "Second" }), { homeDir });
+
+    const index = await readProjectIndex({ homeDir });
+    expect(index.projects).toHaveLength(1);
+    expect(index.projects[0].nextAction).toBe("Second");
+  });
+
   it("prunes projects deleted from a scanned root on refresh", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-index-"));
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-root-"));

@@ -38,6 +38,9 @@ function normalizePath(value) {
     const resolved = path.resolve(value).replace(/\\/g, "/").replace(/\/+$/, "");
     return process.platform === "win32" ? resolved.toLowerCase() : resolved || "/";
 }
+export function samePath(left, right) {
+    return normalizePath(left) === normalizePath(right);
+}
 export function isUnderRoots(targetPath, roots) {
     const target = normalizePath(targetPath);
     if (!target)

@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 import { promises as fs, realpathSync } from "node:fs";
-import { execFile } from "node:child_process";
 import path from "node:path";
-import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { parseProjectSummary } from "./mcp/markdown.js";
 import { pathExists } from "./fs-util.js";
@@ -13,12 +11,11 @@ import { writeCompaction } from "./compact-write.js";
 import { planCompaction, readProgressFiles } from "./compact.js";
 import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT } from "./package.js";
-import { hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
+import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
 import { changeManagedFiles, fileProviderStatus } from "./file-install.js";
 import { listProjectTrackingStates, resetProjectTrackingState, setProjectTrackingState } from "./project-state.js";
-const execFileAsync = promisify(execFile);
 const TEMPLATE_DIR = path.join(PACKAGE_ROOT, "templates", "project-progress");
-export { defaultCommandRunner } from "./hermes.js";
+export { defaultCommandRunner };
 export function helpText() {
     return `Breadcrumbs
 
@@ -156,18 +153,15 @@ export async function readStatus(options = {}) {
         ? hermesStatus(options, projectProgress)
         : fileProviderStatus(agent, homeDirectory(options), options, projectProgress);
 }
-async function checkNpx() {
+async function checkNpx(commandRunner = defaultCommandRunner) {
     if (process.env.npm_execpath) {
         return { name: "npx", ok: true, message: "npm/npx runtime is available" };
     }
     try {
-        // On Windows npx ships as a .cmd shim, which execFile cannot launch directly.
-        if (process.platform === "win32") {
-            await execFileAsync("cmd.exe", ["/d", "/c", "npx --version"], { timeout: 10000, windowsHide: true });
-        }
-        else {
-            await execFileAsync("npx", ["--version"], { timeout: 10000 });
-        }
+        // On Windows npx ships as a .cmd shim.
+        const command = process.platform === "win32" ? "cmd.exe" : "npx";
+        const args = process.platform === "win32" ? ["/d", "/s", "/c", "npx --version"] : ["--version"];
+        await commandRunner(command, args, { timeout: 10000 });
         return { name: "npx", ok: true, message: "npx is available" };
     }
     catch {
@@ -237,7 +231,7 @@ export async function runDoctor(options = {}) {
     // A plugin-only Claude install runs the server with node from the plugin root, so npx is not needed.
     const pluginOnly = status.pluginInstalled === true && !status.mcpConfigured;
     const checks = [
-        ...(pluginOnly ? [] : [await checkNpx()]),
+        ...(pluginOnly ? [] : [await checkNpx(options.commandRunner)]),
         ...(mcpOnly ? [] : [{
                 name: "bootstrap",
                 ok: status.bootstrapInstalled || status.pluginInstalled === true,

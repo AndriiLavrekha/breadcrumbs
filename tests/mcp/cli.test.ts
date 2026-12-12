@@ -6,6 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
+  type CommandRunner,
   helpText,
   initProject,
   initProjectAndIndex,
@@ -1346,6 +1347,35 @@ describe("npm CLI", () => {
     expect(doctor.checks.find((check) => check.name === "bootstrap")?.ok).toBe(true);
     expect(doctor.checks.find((check) => check.name === "mcp")?.ok).toBe(true);
     expect(doctor.checks.find((check) => check.name === "skill")?.ok).toBe(true);
+  });
+
+  it("checks npx through cmd.exe on Windows", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-home-"));
+    const previousNpmExecPath = process.env.npm_execpath;
+    delete process.env.npm_execpath;
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const commandRunner: CommandRunner = async (command, args) => {
+      calls.push({ command, args });
+      return { stdout: "11.19.0\n", stderr: "" };
+    };
+
+    try {
+      const doctor = await runDoctor({ agent: "codex", homeDir: home, commandRunner });
+
+      expect(doctor.checks.find((check) => check.name === "npx")).toMatchObject({
+        ok: true,
+        message: "npx is available"
+      });
+      expect(calls).toEqual([
+        process.platform === "win32"
+          ? { command: "cmd.exe", args: ["/d", "/s", "/c", "npx --version"] }
+          : { command: "npx", args: ["--version"] }
+      ]);
+    } finally {
+      if (previousNpmExecPath === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = previousNpmExecPath;
+      await fs.rm(home, { recursive: true, force: true });
+    }
   });
 
   it("reports status and uninstalls managed Codex files", async () => {

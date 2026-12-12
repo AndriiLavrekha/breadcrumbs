@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathExists, readUtf8 } from "../fs-util.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bodyHash, sha256 } from "../hash.js";
-import { readProjectIndex, upsertIndexedProject } from "../mcp/index.js";
+import { readProjectIndex, samePath, upsertIndexedProject } from "../mcp/index.js";
 import { extractSection, isKnownRuntimeValue, parseFrontmatter, parseProjectSummary, renderLastRuntime } from "../mcp/markdown.js";
 import { replaceFrontmatterValue, writeFileAtomic } from "../mcp/writer.js";
 import { readProjectTrackingState, setProjectTrackingState } from "../project-state.js";
@@ -149,10 +149,10 @@ async function bestEffortSetProjectState(cwd, state) {
 }
 // project-state.json already remembers every project a session has seen; the MCP index is a separate file,
 // so without this a project only shows up in list_projects if PROJECT_PROGRESS_ROOTS happens to cover it.
-// Only add a missing entry: rewriting the shared index on every SessionStart would race concurrent sessions.
+// Avoid rewriting the shared index for a project that is already known.
 async function bestEffortIndexProject(progressPath, markdown) {
     try {
-        if ((await readProjectIndex()).projects.some((project) => project.progressPath === progressPath))
+        if ((await readProjectIndex()).projects.some((project) => samePath(project.progressPath, progressPath)))
             return;
         await upsertIndexedProject(parseProjectSummary(markdown, progressPath));
     }

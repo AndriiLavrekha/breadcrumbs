@@ -60,6 +60,10 @@ function normalizePath(value: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved || "/";
 }
 
+export function samePath(left: string, right: string): boolean {
+  return normalizePath(left) === normalizePath(right);
+}
+
 export function isUnderRoots(targetPath: string, roots: string[]): boolean {
   const target = normalizePath(targetPath);
   if (!target) return false;

@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { handlePreCommit, handlePreEdit, handleSessionStart, handleStop, handleUserPromptSubmit, providerFromArgv, runHook } from "../../src/hook/cc-adapter.js";
 import { validateProgressFile } from "../../src/hook/validator.js";
-import { parseFrontmatter } from "../../src/mcp/markdown.js";
+import { parseFrontmatter, parseProjectSummary } from "../../src/mcp/markdown.js";
 import { replaceFrontmatterValue } from "../../src/mcp/writer.js";
-import { readProjectIndex } from "../../src/mcp/index.js";
+import { readProjectIndex, upsertIndexedProject } from "../../src/mcp/index.js";
 import { readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
 
 async function withTrackerHome(run: (home: string) => Promise<void>): Promise<void> {
@@ -69,6 +69,23 @@ describe("cc-adapter session-start", () => {
     const dir = await makeRepo();
     const file = await writeProgress(dir, progressDoc({}));
     expect(await validateProgressFile(file)).toEqual([]);
+  });
+
+  it("leaves an existing index entry untouched when the session uses an equivalent path", async () => {
+    await withTrackerHome(async (home) => {
+      const dir = await makeRepo();
+      const markdown = progressDoc({});
+      const file = await writeProgress(dir, markdown);
+      const alternate = process.platform === "win32"
+        ? file.toLowerCase().replace(/\\/g, "/")
+        : `${dir}/./project-progress/Progress.md`;
+      await upsertIndexedProject(parseProjectSummary(markdown, alternate), { homeDir: home, now: new Date("2020-01-01") });
+      const before = await readProjectIndex({ homeDir: home });
+
+      await handleSessionStart({ cwd: dir, session_id: `s-${Date.now()}` });
+
+      expect(await readProjectIndex({ homeDir: home })).toEqual(before);
+    });
   });
 
   it("adds a tracked project to the MCP index so it is listed without PROJECT_PROGRESS_ROOTS", async () => {
