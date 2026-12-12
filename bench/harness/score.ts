@@ -33,6 +33,7 @@ export function scoreTranscript(events: TranscriptEvent[], expectations: Expecta
 
   for (const event of events) {
     running += event.tokens;
+    if (!Number.isSafeInteger(running)) throw new Error("Transcript token total exceeds the safe integer range");
     steps += 1;
     const action = actionString(event);
 

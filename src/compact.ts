@@ -1,10 +1,10 @@
-import { promises as fs } from "node:fs";
+import { readUtf8 } from "./fs-util.js";
 import path from "node:path";
 import { hasMojibake, repairEncoding } from "./encoding.js";
-import { scanLines, sectionMatches, splitFrontmatter } from "./mcp/markdown.js";
+import { hasUnclosedFence, scanLines, sectionMatches, splitFrontmatter } from "./mcp/markdown.js";
 import type { ScannedLine } from "./mcp/markdown.js";
 import { ALLOWED_PROGRESS_SECTIONS } from "./hook/schema.js";
-import { appendToArchive, foldDoneSection } from "./mcp/writer.js";
+import { appendToArchive, foldDoneSection, lineEnding } from "./mcp/writer.js";
 
 // The template ships `## Verification`, which the MCP write tool does not
 // accept but which is still a legitimate section.
@@ -44,8 +44,13 @@ export function splitBlocks(body: string): Block[] {
 }
 
 function joinBlocks(frontmatter: string, blocks: Block[]): string {
-  const parts = blocks.filter((block) => block.text.trim() !== "").map((block) => `${block.text.trimEnd()}\n`);
-  return `${frontmatter}${frontmatter && parts.length > 0 ? "\n" : ""}${parts.join("\n")}`;
+  const parts = blocks.filter((block) => block.text.trim() !== "").map((block, index, kept) => {
+    const text = block.text.trimEnd();
+    const endings = block.text.slice(text.length).match(/\r?\n/g) ?? [];
+    return text + (endings[0] ?? "\n") + (index === kept.length - 1 ? "" : endings[1] ?? "\n");
+  });
+  const gap = blocks[0]?.text.startsWith("\r\n") ? "\r\n" : "\n";
+  return frontmatter + (frontmatter && parts.length ? gap : "") + parts.join("");
 }
 
 function bodyOf(block: Block): string {
@@ -96,8 +101,7 @@ export function compactProgress(text: string): CompactResult {
 
   let folded: string[] = [];
   const done = kept.find((block) => block.level === 2 && block.title === "Done");
-  // The fold is line-based; splitting a fence would hide every later section.
-  if (done && !scanLines(bodyOf(done)).some((line) => line.inFence)) {
+  if (done) {
     const fold = foldDoneSection(bodyOf(done));
     if (fold.archived.length > 0) {
       folded = fold.archived;
@@ -170,7 +174,7 @@ export function compactSessionLog(text: string): CompactResult {
   return { kept: joinBlocks(frontmatter, kept), moved: dedupe(moved), folded: [], notes };
 }
 
-const OPEN_TASK_RE = /^[\s>]*(?:[-*+]|\d+[.)]) \[ \](\s|$)/;
+const OPEN_TASK_RE = /^[\s>]*(?:[-*+]|\d+[.)])\s+\[ \](\s|$)/;
 const CHECKED_TASK_RE = /^[-*] \[[xX]\](\s|$)/;
 
 function hasOpenTask(lines: ScannedLine[]): boolean {
@@ -219,7 +223,8 @@ function moveCheckedTasks(blocks: Block[]): { kept: Block[]; groups: string[] } 
   const kept = blocks.map((block) => {
     const drop = dropped.get(block);
     if (!drop) return block;
-    const text = scanned.get(block)!.filter((_, index) => !drop.has(index)).map((line) => `${line.text}\n`).join("");
+    const text = scanned.get(block)!.filter((_, index) => !drop.has(index))
+      .map((line) => block.text.slice(line.offset, line.offset + line.length)).join("");
     return { ...block, text };
   });
   return { kept, groups: [...groups].map(([title, lines]) => `## ${title}\n\n${lines.join("\n")}\n`) };
@@ -255,15 +260,19 @@ function compactFile(name: string, text: string): CompactResult {
   return { kept: repairEncoding(text), moved: [], folded: [], notes: [] };
 }
 
-// files: name -> LF text. Pure; the CLI and the health check both use it.
+// The CLI and health check use the same normalized text, retaining mixed line endings.
 export function planCompaction(files: Map<string, string>, date: string): CompactionPlan {
   const plan: CompactionPlan = { outputs: new Map(), moved: new Map(), movedBytes: 0, run: "", folded: [], repaired: [], notes: [] };
   const sources: ArchiveSource[] = [];
   for (const [name, text] of files) {
+    if (hasUnclosedFence(text)) {
+      plan.notes.push(`${name}: skipped because a code fence is unclosed.`);
+      continue;
+    }
     const result = compactFile(name, text);
     if (result.kept !== text) plan.outputs.set(name, result.kept);
     if (result.moved.length > 0) {
-      plan.moved.set(name, result.moved.map((block) => block.split("\n")[0]));
+      plan.moved.set(name, result.moved.map((block) => block.split(/\r?\n/, 1)[0]));
       sources.push({ file: name, blocks: result.moved });
       for (const block of result.moved) plan.movedBytes += Buffer.byteLength(block);
     }
@@ -280,9 +289,13 @@ export function planCompaction(files: Map<string, string>, date: string): Compac
 
 export function insertArchiveRun(archive: string, run: string): string {
   if (!run) return archive;
-  const doneItems = sectionMatches(archive).find((match) => match.title === "Archived Done Items");
-  if (!doneItems) return `${archive.trimEnd()}\n\n${run}`;
-  return `${archive.slice(0, doneItems.start).trimEnd()}\n\n${run}\n${archive.slice(doneItems.start)}`;
+  if (hasUnclosedFence(archive)) throw new Error("Close the unclosed code fence in Archive.md before archiving.");
+  const start = sectionMatches(archive).find((match) => match.title === "Archived Done Items")?.start ?? archive.length;
+  const before = archive.slice(0, start);
+  const after = archive.slice(start);
+  const eol = lineEnding(archive);
+  const gap = !before || /\n\r?\n$/.test(before) ? "" : before.endsWith("\n") ? eol : eol + eol;
+  return before + gap + run.replace(/\r?\n/g, eol) + (after ? eol + after : "");
 }
 
 // The run goes before `## Archived Done Items` so that heading stays last and
@@ -300,21 +313,16 @@ export interface SourceFile {
 export async function readProgressFiles(progressDir: string): Promise<Map<string, SourceFile>> {
   const files = new Map<string, SourceFile>();
   for (const name of COMPACT_FILES) {
-    let bytes: Buffer;
+    let raw: string;
     try {
-      bytes = await fs.readFile(path.join(progressDir, name));
+      raw = await readUtf8(path.join(progressDir, name));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    // A lossy decode would turn a Latin-1 byte into U+FFFD and --write would persist it. ignoreBOM keeps a BOM, as fs.readFile does.
-    let raw: string;
-    try {
-      raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      throw new Error(`${name} is not valid UTF-8; convert it to UTF-8 before running compact.`);
-    }
-    files.set(name, { raw, text: raw.replace(/\r\n/g, "\n"), eol: raw.includes("\r\n") ? "\r\n" : "\n" });
+    // A global CRLF conversion would rewrite unrelated lines in mixed files.
+    const crlf = raw.includes("\r\n") && !/(?<!\r)\n/.test(raw);
+    files.set(name, { raw, text: crlf ? raw.replace(/\r\n/g, "\n") : raw, eol: crlf ? "\r\n" : "\n" });
   }
   return files;
 }

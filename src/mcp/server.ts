@@ -1,11 +1,10 @@
 import { promises as fs } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import * as z from "zod/v4";
+import { McpServer, StdioServerTransport, z } from "./runtime.js";
 import { DEFAULT_DISCOVERY_EXCLUDES, discoverProjects, rootsFromEnv } from "./discovery.js";
-import { readProjectIndex, refreshProjectIndex, rootsHint, upsertIndexedProject } from "./index.js";
+import { readProjectIndex, refreshProjectIndex, rootsHint, scanRoots, upsertIndexedProject } from "./index.js";
 import { extractSection, parseFrontmatter, parseProjectSummary } from "./markdown.js";
+import { enqueueWrite, pathExists, readUtf8 } from "../fs-util.js";
 import { sha256 } from "../hash.js";
 import path from "node:path";
 import {
@@ -14,7 +13,6 @@ import {
   appendToArchive,
   foldDoneSection,
   replaceFrontmatterValue,
-  replaceSection,
   replaceSectionWithOperation,
   updateArchiveFile,
   writeFileAtomic,
@@ -82,6 +80,7 @@ export interface ProjectListResult {
   returned: number;
   truncated: boolean;
   indexUpdatedAt: string;
+  lastFullScanAt?: string;
   indexAgeMs: number | null;
   refreshRecommended: boolean;
   rootsConfigured: string[];
@@ -150,6 +149,10 @@ export async function projectsJson(filter?: (status: string) => boolean): Promis
   const filtered = filter ? projects.filter((project) => filter(project.status)) : projects;
   const items = filtered.slice(0, DEFAULT_MAX_PROJECTS).map(compactProjectListItem);
   const indexedAt = Date.parse(index.updatedAt);
+  const scannedAt = Date.parse(index.lastFullScanAt ?? "");
+  const configured = scanRoots(roots);
+  const sameRoots = index.scannedRoots?.length === configured.length &&
+    configured.every((root, i) => index.scannedRoots?.[i] === root);
   const indexAgeMs = Number.isFinite(indexedAt) ? Math.max(0, Date.now() - indexedAt) : null;
   const result: ProjectListResult = {
     items,
@@ -157,8 +160,9 @@ export async function projectsJson(filter?: (status: string) => boolean): Promis
     returned: items.length,
     truncated: items.length < filtered.length,
     indexUpdatedAt: index.updatedAt,
+    lastFullScanAt: index.lastFullScanAt,
     indexAgeMs,
-    refreshRecommended: indexAgeMs === null || indexAgeMs > DEFAULT_MAX_INDEX_AGE_MS,
+    refreshRecommended: !sameRoots || !Number.isFinite(scannedAt) || Date.now() - scannedAt > DEFAULT_MAX_INDEX_AGE_MS,
     rootsConfigured: roots,
     hint: rootsHint(roots, projects)
   };
@@ -173,7 +177,7 @@ export interface ProjectResolution {
 
 function matchesSelector(project: ProjectSummary, selector: string): boolean {
   return (
-    project.project === selector ||
+    (!isExplicitPath(selector) && project.project === selector) ||
     project.path === selector ||
     project.progressPath === selector
   );
@@ -187,8 +191,8 @@ function dedupeByProgressPath(projects: ProjectSummary[]): ProjectSummary[] {
 // tried directly on disk. Unlike root scanning (which stays opt-in via PROJECT_PROGRESS_ROOTS
 // so an unconfigured server never silently reads the launch cwd), this only ever touches the
 // exact path the caller typed — it can't surface anything the caller didn't already name.
-function looksLikePath(selector: string): boolean {
-  return path.isAbsolute(selector) || /[\\/]/.test(selector) || selector === "." || selector === "..";
+function isExplicitPath(selector: string): boolean {
+  return path.isAbsolute(selector) || /^\.{1,2}(?:[\\/]|$)/.test(selector);
 }
 
 async function resolveLiteralProgressPath(selector: string): Promise<string | undefined> {
@@ -223,17 +227,16 @@ export async function resolveProject(selector: string): Promise<ProjectResolutio
   const literalCandidates = async (): Promise<ProjectSummary[]> => {
     const literalPath = await resolveLiteralProgressPath(selector);
     if (!literalPath) return [];
-    const project = parseProjectSummary(await fs.readFile(literalPath, "utf-8"), literalPath);
-    await upsertIndexedProject(project);
+    const project = parseProjectSummary(await readUtf8(literalPath), literalPath);
+    await upsertIndexedProject(project).catch(() => undefined);
     return [project];
   };
 
-  // A path-shaped selector skips the root walk. A bare name is tried as a folder under the server
-  // cwd only after discovery, so a same-named folder there cannot shadow a project in the roots.
-  const pathShaped = looksLikePath(selector);
+  // Explicit paths never fall back to names. A relative selector like org/repo may also be a project name.
+  const pathShaped = isExplicitPath(selector) || /[\\/]/.test(selector);
   if (candidates.length === 0 && pathShaped) candidates = await literalCandidates();
 
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !isExplicitPath(selector)) {
     const discovered = await discoverProjects({
       projectRoots: rootsFromEnv(),
       exclude: DEFAULT_EXCLUDES
@@ -272,6 +275,7 @@ export async function refreshProjectsJson(): Promise<string> {
   const index = await refreshProjectIndex(roots, DEFAULT_EXCLUDES);
   return JSON.stringify({
     refreshed: true,
+    diagnostics: index.diagnostics,
     updatedAt: index.updatedAt,
     total: index.projects.length,
     rootsConfigured: roots,
@@ -325,21 +329,27 @@ export function conflictPayload(
   return payload;
 }
 
-// Called after the guarded Progress.md write (ADR 0020). Progress.md has
-// already dropped these items, so a failed archive write hands them back
-// instead of losing them.
+// The full submission stays in Progress.md until the archive write succeeds.
 export async function archiveFoldedItems(
   progressPath: string,
-  items: string[]
+  items: string[],
+  retry = false
 ): Promise<{ archiveError?: string; archiveHint?: string; unarchivedItems?: string[] }> {
   if (items.length === 0) return {};
   try {
-    await updateArchiveFile(path.dirname(progressPath), (current) => appendToArchive(current, items));
+    await updateArchiveFile(path.dirname(progressPath), (current) => {
+      if (retry) {
+        const done = extractSection(current, "Archived Done Items");
+        const last = done.split(/^### \d{4}-\d{2}-\d{2}$/m);
+        if (last.length > 1 && last.at(-1)!.trim() === items.join("\n").trim().replace(/\n{3,}/g, "\n\n")) return current;
+      }
+      return appendToArchive(current, items);
+    });
     return {};
   } catch (error) {
     return {
       archiveError: error instanceof Error ? error.message : String(error),
-      archiveHint: "Progress.md is saved. Archive.md was not updated; append unarchivedItems to Archive.md or add them back to Done.",
+      archiveHint: "Progress.md is saved with the full Done section. Fix Archive.md and retry the same submission.",
       unarchivedItems: items
     };
   }
@@ -354,13 +364,28 @@ async function conflictResult(
   options: ConflictOptions
 ) {
   if (!(error instanceof ProgressConflictError)) throw error;
-  const current = await fs.readFile(progressPath, "utf-8");
+  const current = await readUtf8(progressPath);
   const payload = conflictPayload(current, options);
   return {
     content: [{ type: "text" as const, text: JSON.stringify(payload) }],
     structuredContent: payload,
     isError: true
   };
+}
+
+// A failed cache update must not turn a committed edit into a retry or hide unarchived items.
+async function savedResult(markdown: string, progressPath: string, details: object) {
+  const result = { updated: true, progressPath, ...details };
+  try {
+    await upsertIndexedProject(parseProjectSummary(markdown, progressPath));
+  } catch (error) {
+    return jsonResult({
+      ...result,
+      indexError: error instanceof Error ? error.message : String(error),
+      indexHint: "Progress.md is saved. Check the index directory and run refresh_projects."
+    });
+  }
+  return jsonResult(result);
 }
 
 export function successResult(structuredContent: Record<string, unknown>, text: string) {
@@ -439,7 +464,7 @@ export function createServer(): McpServer {
       // The index is a cache that only MCP writes refresh; resuming from it would hide hand edits to Progress.md.
       let current: ProjectSummary;
       try {
-        current = parseProjectSummary(await fs.readFile(resolution.project!.progressPath, "utf-8"), resolution.project!.progressPath);
+        current = parseProjectSummary(await readUtf8(resolution.project!.progressPath), resolution.project!.progressPath);
       } catch {
         return errorResult("read_failed", `Could not read ${resolution.project!.progressPath}.`, "Check that the file exists, or run refresh_projects.");
       }
@@ -467,7 +492,7 @@ export function createServer(): McpServer {
       if (resolution.error) return invalidRequest(resolution.error);
       const match = resolution.project!;
 
-      const markdown = await fs.readFile(match.progressPath, "utf-8");
+      const markdown = await readUtf8(match.progressPath);
       const expectedHash = sha256(markdown);
 
       let sectionContent = content;
@@ -481,26 +506,37 @@ export function createServer(): McpServer {
       const result = replaceSectionWithOperation(markdown, section, sectionContent);
       const updated = replaceFrontmatterValue(result.markdown, "updated", todayIso());
 
+      let saved = updated;
+      let archive: Awaited<ReturnType<typeof archiveFoldedItems>> = {};
       try {
-        await writeFileAtomic(match.progressPath, updated, expectedHash);
+        if (!archived.length) {
+          await writeFileAtomic(match.progressPath, updated, expectedHash);
+        } else {
+          const receipt = path.join(path.dirname(match.progressPath), ".breadcrumbs-compact.json");
+          await enqueueWrite(receipt, async () => {
+            if (await pathExists(receipt)) throw new Error("Finish the interrupted compact --write before folding Done.");
+            const full = replaceFrontmatterValue(
+              replaceSectionWithOperation(markdown, section, content).markdown, "updated", todayIso()
+            );
+            const previous = extractSection(markdown, section);
+            const retry = previous === extractSection(full, section) || previous === extractSection(updated, section);
+            await writeFileAtomic(match.progressPath, full, expectedHash);
+            archive = await archiveFoldedItems(match.progressPath, archived, retry);
+            if (archive.archiveError) saved = full;
+            else await writeFileAtomic(match.progressPath, updated, sha256(full));
+          });
+        }
       } catch (error) {
         return await conflictResult(error, match.progressPath, { section });
       }
 
-      // Right after the guarded write lands (ADR 0020), before anything else that can throw.
-      const archive = await archiveFoldedItems(match.progressPath, archived);
-
-      await upsertIndexedProject(parseProjectSummary(updated, match.progressPath));
-
-      return jsonResult({
-        updated: true,
+      return savedResult(saved, match.progressPath, {
         operation: result.operation,
         project,
         section,
         archived: archive.unarchivedItems ? 0 : archived.length,
         ...archive,
-        updatedAt: new Date().toISOString(),
-        progressPath: match.progressPath
+        updatedAt: new Date().toISOString()
       });
     }
   );
@@ -523,7 +559,7 @@ export function createServer(): McpServer {
       if (resolution.error) return invalidRequest(resolution.error);
       const match = resolution.project!;
 
-      const markdown = await fs.readFile(match.progressPath, "utf-8");
+      const markdown = await readUtf8(match.progressPath);
       const expectedHash = sha256(markdown);
       const withStatus = replaceFrontmatterValue(markdown, "status", status);
       const updated = replaceFrontmatterValue(
@@ -540,9 +576,7 @@ export function createServer(): McpServer {
         });
       }
 
-      await upsertIndexedProject(parseProjectSummary(updated, match.progressPath));
-
-      return jsonResult({ updated: true, project, status, progressPath: match.progressPath });
+      return savedResult(updated, match.progressPath, { project, status });
     }
   );
 
@@ -569,7 +603,7 @@ export function createServer(): McpServer {
       if (resolution.error) return invalidRequest(resolution.error);
       const match = resolution.project!;
 
-      const markdown = await fs.readFile(match.progressPath, "utf-8");
+      const markdown = await readUtf8(match.progressPath);
       const expectedHash = sha256(markdown);
 
       let updated = markdown;
@@ -586,13 +620,9 @@ export function createServer(): McpServer {
         });
       }
 
-      await upsertIndexedProject(parseProjectSummary(updated, match.progressPath));
-
-      return jsonResult({
-        updated: true,
+      return savedResult(updated, match.progressPath, {
         project,
-        gates: Object.fromEntries(updates),
-        progressPath: match.progressPath
+        gates: Object.fromEntries(updates)
       });
     }
   );

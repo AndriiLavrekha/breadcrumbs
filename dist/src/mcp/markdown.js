@@ -1,4 +1,5 @@
-const SECTION_RE = /^##(?!#)\s+(?<title>.+?)\s*$/;
+import path from "node:path";
+const SECTION_RE = /^(?<marks>#{1,2})\s+(?<title>.+?)\s*$/;
 const FENCE_RE = /^\s*(?<fence>`{3,}|~{3,})(?<rest>.*)$/;
 function parseScalar(value) {
     const trimmed = value.trim();
@@ -38,7 +39,7 @@ export function parseFrontmatter(markdown) {
 }
 // One pass with the fence rules every heading and task parser shares: a fence
 // line, and every line between fences, is never a heading or a task.
-export function scanLines(markdown) {
+function scanMarkdown(markdown) {
     const lines = [];
     let offset = 0;
     let fenceMarker;
@@ -68,7 +69,13 @@ export function scanLines(markdown) {
         });
         offset += line.length;
     }
-    return lines;
+    return { lines, openFence: fenceMarker !== undefined };
+}
+export function scanLines(markdown) {
+    return scanMarkdown(markdown).lines;
+}
+export function hasUnclosedFence(markdown) {
+    return scanMarkdown(markdown).openFence;
 }
 export function sectionMatches(markdown) {
     const matches = [];
@@ -77,10 +84,16 @@ export function sectionMatches(markdown) {
             continue;
         const sectionMatch = line.text.match(SECTION_RE);
         if (sectionMatch?.groups) {
+            const previous = matches.at(-1);
+            if (previous?.end === markdown.length)
+                previous.end = line.offset;
+            if (sectionMatch.groups.marks === "#")
+                continue;
             matches.push({
                 title: sectionMatch.groups.title.trim(),
                 start: line.offset,
-                bodyStart: line.offset + line.length
+                bodyStart: line.offset + line.length,
+                end: markdown.length
             });
         }
     }
@@ -101,21 +114,12 @@ export function splitFrontmatter(markdown) {
 function compactSection(value) {
     return value.replace(/\r\n?/g, "\n").trim().replace(/\n{3,}/g, "\n\n");
 }
-export function escapeRegExp(value) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 export function listSections(markdown) {
     return sectionMatches(markdown).map((match) => match.title);
 }
 export function extractSection(markdown, title) {
-    const escapedTitle = escapeRegExp(title);
-    const matches = sectionMatches(markdown).filter((match) => new RegExp(`^${escapedTitle}$`).test(match.title));
-    if (matches.length === 0)
-        return "";
-    const allMatches = sectionMatches(markdown);
-    const index = allMatches.findIndex((match) => match.start === matches[0].start);
-    const end = index + 1 < allMatches.length ? allMatches[index + 1].start : markdown.length;
-    return compactSection(markdown.slice(allMatches[index].bodyStart, end));
+    const match = sectionMatches(markdown).find((section) => section.title === title);
+    return match ? compactSection(markdown.slice(match.bodyStart, match.end)) : "";
 }
 function stringValue(value) {
     return value === undefined ? "" : String(value);
@@ -127,11 +131,12 @@ function booleanValue(value) {
 // frontmatter `path` key is written once at init and never reconciled, so it
 // goes stale the moment the project is moved or cloned elsewhere, and a stale
 // value makes the MCP selector match the wrong project or none at all.
-// Discovery always finds Progress.md at <projectDir>/project-progress/, so the
-// directory is the path minus its last two segments.
+// Literal selectors also support Progress.md directly in a project folder.
 function projectDirectoryFrom(progressPath) {
-    const segments = progressPath.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
-    return segments.length < 3 ? "" : segments.slice(0, -2).join("/");
+    if (!progressPath)
+        return "";
+    const dir = path.win32.dirname(progressPath.replace(/\\/g, "/"));
+    return path.win32.basename(dir) === "project-progress" ? path.win32.dirname(dir) : dir;
 }
 const RUNTIME_PARTS = [
     ["provider", "provider_last_used"],

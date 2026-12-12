@@ -20,6 +20,23 @@ async function exists(rel: string): Promise<boolean> {
 }
 
 describe("plugin manifests", () => {
+  it("starts the shipped MCP server without a checkout's node_modules", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-plugin-"));
+    try {
+      await fs.cp(path.join(root, "dist"), path.join(directory, "dist"), { recursive: true });
+      await fs.copyFile(path.join(root, "package.json"), path.join(directory, "package.json"));
+      const notices = await fs.readFile(path.join(directory, "dist/src/mcp/THIRD-PARTY-NOTICES.txt"), "utf8");
+      expect(notices).toContain("@modelcontextprotocol/sdk ");
+      expect(notices).toContain("zod ");
+      const { args } = (await readJson(".mcp.codex.json")).mcpServers.breadcrumbs;
+      const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n";
+      const output = execFileSync(process.execPath, args, { cwd: directory, input, encoding: "utf-8", timeout: 5000 });
+      expect(JSON.parse(output).result.tools).toContainEqual(expect.objectContaining({ name: "read_project_progress" }));
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")("runs the packaged CLI through npm-style executable symlinks", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-bin-"));
     const executable = path.join(directory, "breadcrumbs");

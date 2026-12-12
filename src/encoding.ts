@@ -1,6 +1,7 @@
+import { scanLines } from "./mcp/markdown.js";
+
 // Characters whose UTF-8 bytes, misread as Windows-1252, produce the garbled
 // text that Windows tools write when they save UTF-8 with the wrong encoding.
-// shortcut: rare false positives (a capital Ã or Â right before one of these bytes, e.g. Portuguese "IRMÃ" + NBSP) get "repaired", also inside code fences; narrow the list if that ever bites.
 const REPAIRABLE = "—–‘’“”…•·×→ÄÖÜäöüßéèàç";
 
 // Windows-1252 differs from Latin-1 only in 0x80-0x9F. Spelled out because
@@ -25,12 +26,25 @@ const GARBLED: Array<[string, string]> = [
   ...[...REPAIRABLE].map((char): [string, string] => [asWindows1252(utf8.encode(char)), char])
 ];
 
-export function repairEncoding(text: string): string {
+function repairProse(text: string): string {
   let repaired = text;
-  for (const [garbled, char] of GARBLED) repaired = repaired.split(garbled).join(char);
-  return repaired.replace(/^\uFEFF/, "");
+  for (const [garbled, char] of GARBLED) {
+    // An uppercase word ending in Ã followed by a nonbreaking space can be valid Portuguese.
+    if (char === "à") repaired = repaired.replace(/(?<!\p{Lu})Ã\u00a0/gu, char);
+    else repaired = repaired.split(garbled).join(char);
+  }
+  return repaired;
+}
+
+export function repairEncoding(text: string): string {
+  const body = text.replace(/^(?:\uFEFF|\u00ef\u00bb\u00bf)+/, "");
+  if (!GARBLED.some(([garbled]) => body.includes(garbled))) return body;
+  return scanLines(body).map((line) => {
+    const raw = body.slice(line.offset, line.offset + line.length);
+    return line.inFence ? raw : repairProse(raw);
+  }).join("");
 }
 
 export function hasMojibake(text: string): boolean {
-  return text.startsWith("\uFEFF") || GARBLED.some(([garbled]) => text.includes(garbled));
+  return repairEncoding(text) !== text;
 }

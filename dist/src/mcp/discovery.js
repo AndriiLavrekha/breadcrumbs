@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { pathExists } from "../fs-util.js";
+import { readUtf8 } from "../fs-util.js";
 import { parseProjectSummary } from "./markdown.js";
 export const DEFAULT_DISCOVERY_EXCLUDES = [".git", "node_modules", "vendor", ".cache", ".venv", "dist"];
 export function rootsFromEnv(value = process.env.PROJECT_PROGRESS_ROOTS) {
@@ -19,39 +19,49 @@ async function mapWithConcurrency(items, limit, run) {
     });
     await Promise.all(workers);
 }
-async function walk(root, exclude, found, diagnostics, isRoot = false) {
-    let entries;
-    try {
-        entries = await fs.readdir(root, { withFileTypes: true });
-    }
-    catch {
-        diagnostics.unreadableDirectories.push(root);
-        if (isRoot)
-            diagnostics.skippedRoots.push(root);
-        return;
-    }
-    await mapWithConcurrency(entries, 8, async (entry) => {
-        if (!entry.isDirectory() || exclude.has(entry.name))
-            return;
-        const fullPath = path.join(root, entry.name);
-        if (entry.name === "project-progress") {
-            const progressPath = path.join(fullPath, "Progress.md");
-            if (await pathExists(progressPath))
-                found.push(progressPath);
-            return;
-        }
-        await walk(fullPath, exclude, found, diagnostics);
-    });
-}
 export async function discoverProjectsWithDiagnostics(config) {
-    const found = [];
     const exclude = new Set(config.exclude);
-    const diagnostics = { skippedRoots: [], unreadableDirectories: [] };
-    await mapWithConcurrency(config.projectRoots, 4, (root) => walk(root, exclude, found, diagnostics, true));
-    const projects = await Promise.all(found.map(async (progressPath) => {
-        const markdown = await fs.readFile(progressPath, "utf-8");
-        return parseProjectSummary(markdown, progressPath);
-    }));
+    const diagnostics = { skippedRoots: [], unreadableDirectories: [], unreadableFiles: [] };
+    const projects = [];
+    const roots = new Map(config.projectRoots.map((root) => [path.resolve(root), root]));
+    const seen = new Set(roots.keys());
+    let directories = [...seen];
+    // Limit the whole traversal, not each recursive branch independently.
+    while (directories.length) {
+        const next = [];
+        await mapWithConcurrency(directories, 8, async (dir) => {
+            let entries;
+            try {
+                entries = await fs.readdir(dir, { withFileTypes: true });
+            }
+            catch {
+                diagnostics.unreadableDirectories.push(dir);
+                if (roots.has(dir))
+                    diagnostics.skippedRoots.push(roots.get(dir));
+                return;
+            }
+            for (const entry of entries) {
+                if (!entry.isDirectory() || exclude.has(entry.name))
+                    continue;
+                const fullPath = path.join(dir, entry.name);
+                if (entry.name === "project-progress") {
+                    const progressPath = path.join(fullPath, "Progress.md");
+                    try {
+                        projects.push(parseProjectSummary(await readUtf8(progressPath), progressPath));
+                    }
+                    catch (error) {
+                        if (error.code !== "ENOENT")
+                            diagnostics.unreadableFiles.push(progressPath);
+                    }
+                }
+                else if (!seen.has(fullPath)) {
+                    seen.add(fullPath);
+                    next.push(fullPath);
+                }
+            }
+        });
+        directories = next;
+    }
     return { projects: projects.sort((left, right) => left.project.localeCompare(right.project)), diagnostics };
 }
 export async function discoverProjects(config) {

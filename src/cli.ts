@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { promises as fs, realpathSync } from "node:fs";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -9,10 +9,12 @@ import { pathExists } from "./fs-util.js";
 import { rootsFromEnv } from "./mcp/discovery.js";
 import { indexDir, isUnderRoots, upsertIndexedProject } from "./mcp/index.js";
 import { main as runMcpServer } from "./mcp/server.js";
-import { sha256 } from "./hash.js";
-import { planCompaction, readProgressFiles, applyArchive } from "./compact.js";
-import { ProgressConflictError, todayIso, updateArchiveFile, writeFileAtomic } from "./mcp/writer.js";
-import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
+import { writeCompaction } from "./compact-write.js";
+import { planCompaction, readProgressFiles } from "./compact.js";
+import { ProgressConflictError, todayIso } from "./mcp/writer.js";
+import { PACKAGE_ROOT } from "./package.js";
+import { hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
+import { changeManagedFiles, fileProviderStatus } from "./file-install.js";
 import {
   listProjectTrackingStates,
   resetProjectTrackingState,
@@ -22,11 +24,8 @@ import type { ProjectStateOptions, ProjectTrackingState, ProjectTrackingStateEnt
 
 const execFileAsync = promisify(execFile);
 const TEMPLATE_DIR = path.join(PACKAGE_ROOT, "templates", "project-progress");
-const MCP_SERVER_NAME = "breadcrumbs";
-const LEGACY_MCP_SERVER_NAME = "awesome-progress-tracker";
-const PACKAGE_SPEC = "github:AndriiLavrekha/breadcrumbs";
-const HERMES_SKILL_NAME = "breadcrumbs";
-const HERMES_MCP_NAME = MCP_SERVER_NAME;
+
+export { defaultCommandRunner } from "./hermes.js";
 
 export interface InitOptions {
   cwd?: string;
@@ -72,6 +71,7 @@ export interface InstallResult {
 
 export interface StatusOptions {
   agent?: AgentTarget;
+  scope?: InstallScope;
   homeDir?: string;
   cwd?: string;
   commandRunner?: CommandRunner;
@@ -113,69 +113,6 @@ export interface DoctorResult {
   ok: boolean;
   checks: DoctorCheck[];
 }
-
-const BOOTSTRAP_START = "<!-- breadcrumbs:start -->";
-const BOOTSTRAP_END = "<!-- breadcrumbs:end -->";
-const CODEX_MCP_START = "# breadcrumbs:mcp:start";
-const CODEX_MCP_END = "# breadcrumbs:mcp:end";
-const LEGACY_MARKERS: Record<string, readonly [string, string]> = {
-  [BOOTSTRAP_START]: ["<!-- awesome-progress-tracker:start -->", "<!-- awesome-progress-tracker:end -->"],
-  [CODEX_MCP_START]: ["# awesome-progress-tracker:mcp:start", "# awesome-progress-tracker:mcp:end"]
-};
-
-export const defaultCommandRunner: CommandRunner = async (command, args, options = {}) => {
-  const child = spawn(command, args, {
-    stdio: "pipe",
-    windowsHide: true
-  });
-
-  const stdoutChunks: Buffer[] = [];
-  const stderrChunks: Buffer[] = [];
-  let timeoutId: NodeJS.Timeout | undefined;
-
-  child.stdout.on("data", (chunk: Buffer) => {
-    stdoutChunks.push(chunk);
-  });
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderrChunks.push(chunk);
-  });
-
-  if (options.stdin !== undefined) {
-    child.stdin.write(options.stdin);
-  }
-  child.stdin.end();
-
-  return await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-    child.on("error", reject);
-
-    if (options.timeout !== undefined) {
-      timeoutId = setTimeout(() => {
-        child.kill();
-        reject(new Error(`Command timed out after ${options.timeout}ms: ${command}`));
-      }, options.timeout);
-    }
-
-    child.on("close", (code, signal) => {
-      if (timeoutId) clearTimeout(timeoutId);
-
-      const stdout = Buffer.concat(stdoutChunks).toString("utf-8");
-      const stderr = Buffer.concat(stderrChunks).toString("utf-8");
-
-      if (code === 0) {
-        resolve({ stdout, stderr });
-        return;
-      }
-
-      reject(
-        new Error(
-          signal
-            ? `Command failed with signal ${signal}: ${command}`
-            : `Command failed with exit code ${code ?? "unknown"}: ${command}\n${stderr || stdout}`.trimEnd()
-        )
-      );
-    });
-  });
-};
 
 export function helpText(): string {
   return `Breadcrumbs
@@ -222,10 +159,11 @@ function inferProjectName(targetRoot: string): string {
 }
 
 function replaceTemplateValues(markdown: string, options: Required<Pick<InitOptions, "projectName" | "today">> & { targetRoot: string }): string {
-  return markdown
-    .replaceAll("Example Project", options.projectName)
-    .replace("path: C:/path/to/project", `path: ${options.targetRoot.replace(/\\/g, "/")}`)
-    .replaceAll("2026-06-26", options.today);
+  return markdown.replace(/Example Project|C:\/path\/to\/project|2026-06-26/g, (placeholder) => {
+    if (placeholder === "Example Project") return options.projectName;
+    if (placeholder === "C:/path/to/project") return options.targetRoot.replace(/\\/g, "/");
+    return options.today;
+  });
 }
 
 export async function initProject(options: InitOptions = {}): Promise<InitResult> {
@@ -235,6 +173,8 @@ export async function initProject(options: InitOptions = {}): Promise<InitResult
   const today = options.today ?? todayIso();
   const targetProgressDir = path.join(targetRoot, "project-progress");
 
+  if (!projectName.trim() || /[\r\n]/.test(projectName)) throw new Error("Project name must be a non-empty single line.");
+  if (/[\r\n]/.test(targetRoot)) throw new Error("Project path cannot contain line breaks.");
   await fs.mkdir(targetProgressDir, { recursive: true });
   const entries = await fs.readdir(TEMPLATE_DIR, { withFileTypes: true });
   const createdFiles: string[] = [];
@@ -244,15 +184,15 @@ export async function initProject(options: InitOptions = {}): Promise<InitResult
 
     const sourcePath = path.join(TEMPLATE_DIR, entry.name);
     const targetPath = path.join(targetProgressDir, entry.name);
-    // Without --force, never touch what is already there: filling in a missing Progress.md must not wipe the log.
-    if ((await pathExists(targetPath)) && !options.force) continue;
-
     const source = await fs.readFile(sourcePath, "utf-8");
-    await fs.writeFile(
-      targetPath,
-      replaceTemplateValues(source, { projectName, targetRoot, today }),
-      "utf-8"
-    );
+    try {
+      await fs.writeFile(targetPath, replaceTemplateValues(source, { projectName, targetRoot, today }), {
+        flag: options.force ? "w" : "wx"
+      });
+    } catch (error) {
+      if (!options.force && (error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
     createdFiles.push(targetPath);
   }
 
@@ -274,508 +214,48 @@ export async function initProjectAndIndex(options: InitOptions = {}): Promise<In
   return result;
 }
 
-function bootstrapBlock(agent: AgentTarget): string {
-  const agentName = agent === "codex" ? "Codex" : "Claude Code";
-  return `${BOOTSTRAP_START}
-## Breadcrumbs
-
-For multi-step work in ${agentName}, use project-local progress files from Breadcrumbs.
-
-At kickoff for any feature, investigation, refactor, debugging session, deployment, or release work:
-
-1. Check whether \`project-progress/Progress.md\` exists in the current project.
-2. If it exists, read the frontmatter and \`Resume Snapshot\` first, then load only the smallest extra sections needed.
-3. If it does not exist, ask the user before initializing:
-   "This project is not initialized with Breadcrumbs. Do you want me to create \`project-progress/\` here?"
-4. Only initialize after the user says yes. Use:
-   \`npx --package=${PACKAGE_SPEC} breadcrumbs init . --project "<project name>"\`
-5. If the user says no, record a per-project opt-out outside the repo with:
-   \`npx --package=${PACKAGE_SPEC} breadcrumbs state set . --state opted-out\`
-   Then continue without creating progress files and do not ask again unless the user brings it up.
-
-Never create or overwrite \`project-progress/\` silently. Keep progress updates compact and avoid secrets.
-
-If the user asks you to test Breadcrumbs itself, follow the self-test report format from the package documentation and clearly mark each scenario PASS, FAIL, PARTIAL, or NOT TESTED.
-${BOOTSTRAP_END}`;
-}
-
-function upsertManagedBlock(existing: string, block: string, start: string, end: string): string {
-  const pattern = new RegExp(`${start}[\\s\\S]*?${end}`, "m");
-  if (pattern.test(existing)) {
-    return `${existing.replace(pattern, block).trimEnd()}\n`;
-  }
-  return `${existing.trimEnd()}${existing.trim() ? "\n\n" : ""}${block}\n`;
-}
-
-async function writeManagedBlock(
-  filePath: string,
-  block: string,
-  start = BOOTSTRAP_START,
-  end = BOOTSTRAP_END
-): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  let existing = (await pathExists(filePath)) ? await fs.readFile(filePath, "utf-8") : "";
-  const legacy = LEGACY_MARKERS[start];
-  if (legacy && existing.includes(legacy[0])) existing = removeManagedBlock(existing, ...legacy);
-  await fs.writeFile(filePath, upsertManagedBlock(existing, block, start, end), "utf-8");
-}
-
-function removeManagedBlock(existing: string, start: string, end: string): string {
-  const pattern = new RegExp(`\\n?${start}[\\s\\S]*?${end}\\n?`, "g");
-  return `${existing.replace(pattern, "\n").trimEnd()}\n`;
-}
-
 function normalizeRoots(options: Pick<InstallOptions, "cwd" | "roots">): string {
   return options.roots ?? path.resolve(options.cwd ?? process.cwd()).replace(/\\/g, "/");
 }
 
-function mcpServerConfig(roots: string) {
-  return {
-    type: "stdio",
-    command: "npx",
-    args: ["-y", PACKAGE_SPEC, "mcp"],
-    env: {
-      PROJECT_PROGRESS_ROOTS: roots,
-      npm_config_allow_git: "all"
-    }
-  };
-}
-
-function projectMcpConfigPath(cwd = process.cwd()): string {
-  return path.join(cwd, ".mcp.json");
-}
-
-async function readJsonObject(filePath: string): Promise<Record<string, unknown>> {
-  if (!(await pathExists(filePath))) return {};
-  const raw = await fs.readFile(filePath, "utf-8");
-  if (!raw.trim()) return {};
-  const parsed = JSON.parse(raw) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${filePath} must contain a JSON object`);
-  }
-  return parsed as Record<string, unknown>;
-}
-
-async function installJsonMcpConfig(filePath: string, roots: string): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const config = await readJsonObject(filePath);
-  const mcpServers = config.mcpServers;
-  if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
-    config.mcpServers = {};
-  }
-  (config.mcpServers as Record<string, unknown>)[MCP_SERVER_NAME] = mcpServerConfig(roots);
-  delete (config.mcpServers as Record<string, unknown>)[LEGACY_MCP_SERVER_NAME];
-  await fs.writeFile(filePath, `${JSON.stringify(config, null, 2)}\n`, "utf-8");
-}
-
-async function removeJsonMcpConfig(filePath: string): Promise<boolean> {
-  if (!(await pathExists(filePath))) return false;
-  const config = await readJsonObject(filePath);
-  const mcpServers = config.mcpServers;
-  if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) return false;
-  if (!(MCP_SERVER_NAME in mcpServers) && !(LEGACY_MCP_SERVER_NAME in mcpServers)) return false;
-  delete (mcpServers as Record<string, unknown>)[MCP_SERVER_NAME];
-  delete (mcpServers as Record<string, unknown>)[LEGACY_MCP_SERVER_NAME];
-  await fs.writeFile(filePath, `${JSON.stringify(config, null, 2)}\n`, "utf-8");
-  return true;
-}
-
-function codexMcpBlock(roots: string): string {
-  return `${CODEX_MCP_START}
-[mcp_servers.${MCP_SERVER_NAME}]
-command = "npx"
-args = ["-y", "${PACKAGE_SPEC}", "mcp"]
-startup_timeout_sec = 20
-
-[mcp_servers.${MCP_SERVER_NAME}.env]
-PROJECT_PROGRESS_ROOTS = "${roots.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"
-npm_config_allow_git = "all"
-${CODEX_MCP_END}`;
-}
-
-async function installCodexMcpConfig(filePath: string, roots: string): Promise<void> {
-  await writeManagedBlock(filePath, codexMcpBlock(roots), CODEX_MCP_START, CODEX_MCP_END);
-}
-
-async function removeTextBlock(filePath: string, start: string, end: string): Promise<boolean> {
-  if (!(await pathExists(filePath))) return false;
-  const existing = await fs.readFile(filePath, "utf-8");
-  const legacy = LEGACY_MARKERS[start];
-  if (!existing.includes(start) && !(legacy && existing.includes(legacy[0]))) return false;
-  let updated = removeManagedBlock(existing, start, end);
-  if (legacy) updated = removeManagedBlock(updated, ...legacy);
-  await fs.writeFile(filePath, updated, "utf-8");
-  return true;
-}
-
-async function fileContains(filePath: string, value: string): Promise<boolean> {
-  if (!(await pathExists(filePath))) return false;
-  const content = await fs.readFile(filePath, "utf-8");
-  const legacy = LEGACY_MARKERS[value];
-  return content.includes(value) || Boolean(legacy && content.includes(legacy[0]));
-}
-
-function hermesSkillUrl(): string {
-  return `https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v${PACKAGE_VERSION}/skills/breadcrumbs/SKILL.md`;
-}
-
-function stripAnsi(value: string): string {
-  return value.replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
-}
-
-function parseHermesFirstColumnList(output: string): Set<string> {
-  const names = new Set<string>();
-  for (const line of stripAnsi(output).split(/\r?\n/)) {
-    const trimmed = line.trimStart();
-    if (!trimmed) continue;
-    if (/^[\u2500-\u257F\s]+$/u.test(trimmed)) continue;
-
-    const boxTableCells = [...trimmed.matchAll(/│([^│]*)/g)].map((match) => match[1].trim()).filter(Boolean);
-    const firstColumn = boxTableCells[0] ?? trimmed.match(/^(\S+)/)?.[1];
-    if (!firstColumn) continue;
-    if (firstColumn.toLowerCase() === "name") continue;
-    names.add(firstColumn);
-  }
-  return names;
-}
-
-function parseHermesSkillList(output: string): Set<string> {
-  return parseHermesFirstColumnList(output);
-}
-
-function parseHermesMcpServers(output: string): Map<string, { enabled: boolean }> {
-  const servers = new Map<string, { enabled: boolean }>();
-  for (const line of stripAnsi(output).split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      // A blank line after the rows ends the table, so footer text is never read as a server.
-      if (servers.size > 0) break;
-      continue;
-    }
-    if (/^[\u2500-\u257F\s]+$/u.test(trimmed)) continue;
-
-    const boxTableCells = [...trimmed.matchAll(/│([^│]*)/g)].map((match) => match[1].trim()).filter(Boolean);
-    const firstColumn = boxTableCells[0] ?? trimmed.match(/^(\S+)/)?.[1];
-    if (!firstColumn) continue;
-    if (firstColumn.toLowerCase() === "name") {
-      servers.clear(); // anything above the header is a title, not a server
-      continue;
-    }
-    // shortcut: assumes status is the last column; revisit if Hermes reorders `mcp list` columns.
-    const statusTarget = boxTableCells.length > 1 ? boxTableCells[boxTableCells.length - 1] : trimmed;
-    servers.set(firstColumn, { enabled: !/\bdisabled\b/i.test(statusTarget) });
-  }
-  return servers;
-}
-
-function parseHermesMcpList(output: string): Set<string> {
-  return new Set(parseHermesMcpServers(output).keys());
-}
-
-function formatHermesCommand(args: string[]): string {
-  return ["hermes", ...args].join(" ");
-}
-
-function asErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function runHermesCommand(
-  commandRunner: CommandRunner,
-  args: string[],
-  options?: CommandRunnerOptions
-): Promise<{ stdout: string; stderr: string }> {
-  try {
-    return await commandRunner("hermes", args, options);
-  } catch (error) {
-    throw new Error(`Failed Hermes command: ${formatHermesCommand(args)}\n${asErrorMessage(error)}`);
-  }
+function homeDirectory(options: StatusOptions): string {
+  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE;
+  if (!homeDir) throw new Error("Could not determine the user home directory.");
+  return homeDir;
 }
 
 export async function installAgent(options: InstallOptions = {}): Promise<InstallResult> {
   const agent = options.agent ?? "claude";
-  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE;
-  if (!homeDir) throw new Error("Could not determine the user home directory.");
-
-  const writtenFiles: string[] = [];
   const roots = normalizeRoots(options);
-  const scope = options.scope ?? "user";
-
-  if (agent === "hermes" && scope === "project") {
-    throw new Error(
-      "Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported."
-    );
+  if (agent === "hermes" && options.scope === "project") {
+    throw new Error("Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported.");
   }
-
-  if (scope === "project") {
-    const projectConfig = projectMcpConfigPath(options.cwd);
-    await installJsonMcpConfig(projectConfig, roots);
-    return { agent, writtenFiles: [projectConfig] };
-  }
-
-  if (agent === "claude") {
-    if (!options.mcpOnly) {
-      const claudeMemory = path.join(homeDir, ".claude", "CLAUDE.md");
-      await writeManagedBlock(claudeMemory, bootstrapBlock(agent));
-      writtenFiles.push(claudeMemory);
-    }
-
-    const claudeConfig = path.join(homeDir, ".claude.json");
-    await installJsonMcpConfig(claudeConfig, roots);
-    writtenFiles.push(claudeConfig);
-    return { agent, writtenFiles };
-  }
-
-  if (agent === "hermes") {
-    const commandRunner = options.commandRunner ?? defaultCommandRunner;
-    const collisions: string[] = [];
-    let skillAlreadyInstalled = false;
-
-    if (!options.mcpOnly) {
-      const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
-      const skills = parseHermesSkillList(skillList.stdout);
-      skillAlreadyInstalled = skills.has(HERMES_SKILL_NAME);
-      if (skillAlreadyInstalled) collisions.push(`Hermes skill already exists: ${HERMES_SKILL_NAME}`);
-      if (skills.has("project-progress")) {
-        collisions.push("Legacy Hermes skill exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
-      }
-    }
-
-    const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
-    if (parseHermesMcpList(mcpList.stdout).has(HERMES_MCP_NAME)) {
-      collisions.push(`Hermes MCP server already exists: ${HERMES_MCP_NAME}`);
-    }
-    if (parseHermesMcpList(mcpList.stdout).has(LEGACY_MCP_SERVER_NAME)) {
-      collisions.push("Legacy Hermes MCP server exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
-    }
-
-    if (collisions.length > 0) {
-      throw new Error(collisions.join("\n"));
-    }
-
-    if (!options.mcpOnly) {
-      await runHermesCommand(commandRunner, ["skills", "install", hermesSkillUrl(), "--name", HERMES_SKILL_NAME, "--yes"]);
-      writtenFiles.push(`Hermes skill: ${HERMES_SKILL_NAME}`);
-    }
-
-    try {
-      await runHermesCommand(commandRunner, [
-        "mcp",
-        "add",
-        HERMES_MCP_NAME,
-        "--command",
-        "npx",
-        "--env",
-        `PROJECT_PROGRESS_ROOTS=${roots}`,
-        "npm_config_allow_git=all",
-        "--args",
-        "-y",
-        PACKAGE_SPEC,
-        "mcp"
-      ], { stdin: "y\n" });
-
-      const updatedMcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
-      const updatedServers = parseHermesMcpServers(updatedMcpList.stdout);
-      const addedServer = updatedServers.get(HERMES_MCP_NAME);
-      if (!addedServer) {
-        throw new Error(`Hermes MCP server was not present after add: ${HERMES_MCP_NAME}`);
-      }
-      if (!addedServer.enabled) {
-        try {
-          await runHermesCommand(commandRunner, ["mcp", "remove", HERMES_MCP_NAME], { stdin: "y\n" });
-        } catch (cleanupError) {
-          throw new Error(
-            `Hermes MCP server was saved as disabled after add: ${HERMES_MCP_NAME}\nCleanup failed: ${asErrorMessage(cleanupError)}`
-          );
-        }
-        throw new Error(`Hermes MCP server was saved as disabled after add: ${HERMES_MCP_NAME}`);
-      }
-    } catch (error) {
-      if (!options.mcpOnly) {
-        try {
-          await runHermesCommand(commandRunner, ["skills", "uninstall", HERMES_SKILL_NAME], { stdin: "y\n" });
-        } catch (rollbackError) {
-          const message = asErrorMessage(error);
-          const rollbackMessage = asErrorMessage(rollbackError);
-          throw new Error(`${message}\nRollback failed: ${rollbackMessage}`);
-        }
-      }
-      throw error;
-    }
-
-    writtenFiles.push(`Hermes MCP server: ${HERMES_MCP_NAME}`);
-    return { agent, writtenFiles };
-  }
-
-  if (!options.mcpOnly) {
-    const codexAgents = path.join(homeDir, ".codex", "AGENTS.md");
-    await writeManagedBlock(codexAgents, bootstrapBlock(agent));
-    writtenFiles.push(codexAgents);
-
-    const skillSource = path.join(PACKAGE_ROOT, "skills", "breadcrumbs", "SKILL.md");
-    const skillTarget = path.join(homeDir, ".codex", "skills", "breadcrumbs", "SKILL.md");
-    await fs.mkdir(path.dirname(skillTarget), { recursive: true });
-    await fs.copyFile(skillSource, skillTarget);
-    await fs.rm(path.join(homeDir, ".codex", "skills", "awesome-progress-tracker", "SKILL.md"), { force: true });
-    writtenFiles.push(skillTarget);
-  }
-
-  const codexConfig = path.join(homeDir, ".codex", "config.toml");
-  await installCodexMcpConfig(codexConfig, roots);
-  writtenFiles.push(codexConfig);
-
+  const writtenFiles = agent === "hermes"
+    ? await installHermes(options, roots)
+    : await changeManagedFiles(agent, homeDirectory(options), options, roots, false);
   return { agent, writtenFiles };
 }
 
 export async function uninstallAgent(options: UninstallOptions = {}): Promise<UninstallResult> {
   const agent = options.agent ?? "claude";
-  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE;
-  if (!homeDir) throw new Error("Could not determine the user home directory.");
-
-  const changedFiles: string[] = [];
-
-  if (agent === "claude") {
-    const claudeMemory = path.join(homeDir, ".claude", "CLAUDE.md");
-    if (await removeTextBlock(claudeMemory, BOOTSTRAP_START, BOOTSTRAP_END)) changedFiles.push(claudeMemory);
-    const claudeConfig = path.join(homeDir, ".claude.json");
-    if (await removeJsonMcpConfig(claudeConfig)) changedFiles.push(claudeConfig);
-    return { agent, changedFiles };
-  }
-
-  if (agent === "hermes") {
-    const commandRunner = options.commandRunner ?? defaultCommandRunner;
-    const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
-    const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
-    const skills = parseHermesSkillList(skillList.stdout);
-    const servers = parseHermesMcpList(mcpList.stdout);
-
-    for (const name of [HERMES_MCP_NAME, LEGACY_MCP_SERVER_NAME]) {
-      if (!servers.has(name)) continue;
-      await runHermesCommand(commandRunner, ["mcp", "remove", name], { stdin: "y\n" });
-      changedFiles.push(`Hermes MCP server: ${name}`);
-    }
-
-    for (const name of [HERMES_SKILL_NAME, "project-progress"]) {
-      if (!skills.has(name)) continue;
-      await runHermesCommand(commandRunner, ["skills", "uninstall", name], { stdin: "y\n" });
-      changedFiles.push(`Hermes skill: ${name}`);
-    }
-
-    return { agent, changedFiles };
-  }
-
-  const codexAgents = path.join(homeDir, ".codex", "AGENTS.md");
-  if (await removeTextBlock(codexAgents, BOOTSTRAP_START, BOOTSTRAP_END)) changedFiles.push(codexAgents);
-
-  for (const name of ["breadcrumbs", "awesome-progress-tracker"]) {
-    const codexSkill = path.join(homeDir, ".codex", "skills", name, "SKILL.md");
-    if (await pathExists(codexSkill)) {
-      await fs.unlink(codexSkill);
-      changedFiles.push(codexSkill);
-    }
-  }
-
-  const codexConfig = path.join(homeDir, ".codex", "config.toml");
-  if (await removeTextBlock(codexConfig, CODEX_MCP_START, CODEX_MCP_END)) changedFiles.push(codexConfig);
-
+  const changedFiles = agent === "hermes"
+    ? await uninstallHermes(options)
+    : await changeManagedFiles(agent, homeDirectory(options), options, "", true);
   return { agent, changedFiles };
 }
 
-export async function uninstallProjectMcp(cwd = process.cwd()): Promise<UninstallResult> {
-  const projectConfig = projectMcpConfigPath(cwd);
-  const changedFiles: string[] = [];
-  if (await removeJsonMcpConfig(projectConfig)) changedFiles.push(projectConfig);
-  return { agent: "claude", changedFiles };
-}
-
-// Claude Code records plugins in installed_plugins.json; a breadcrumbs entry with a present install path counts.
-async function claudePluginInstalled(homeDir: string): Promise<boolean> {
-  const registry = await readJsonObject(path.join(homeDir, ".claude", "plugins", "installed_plugins.json"));
-  const plugins = registry.plugins;
-  if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return false;
-  for (const [key, entries] of Object.entries(plugins)) {
-    if (!key.startsWith("breadcrumbs@") || !Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      const installPath = (entry as { installPath?: unknown })?.installPath;
-      if (typeof installPath === "string" && (await pathExists(installPath))) return true;
-    }
-  }
-  return false;
+export async function uninstallProjectMcp(cwd = process.cwd(), agent: AgentTarget = "claude"): Promise<UninstallResult> {
+  if (agent === "hermes") throw new Error("Hermes only supports profile-managed MCP.");
+  const changedFiles = await changeManagedFiles(agent, cwd, { scope: "project", cwd }, "", true);
+  return { agent, changedFiles };
 }
 
 export async function readStatus(options: StatusOptions = {}): Promise<StatusResult> {
   const agent = options.agent ?? "claude";
-  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE;
-  if (!homeDir) throw new Error("Could not determine the user home directory.");
-
-  const cwd = options.cwd ?? process.cwd();
-  const projectProgress = path.join(cwd, "project-progress", "Progress.md");
-
-  if (agent === "claude") {
-    const claudeMemory = path.join(homeDir, ".claude", "CLAUDE.md");
-    const claudeConfig = path.join(homeDir, ".claude.json");
-    const config = await readJsonObject(claudeConfig);
-    const mcpServers = config.mcpServers;
-    return {
-      agent,
-      projectInitialized: await pathExists(projectProgress),
-      bootstrapInstalled: await fileContains(claudeMemory, BOOTSTRAP_START),
-      mcpConfigured: Boolean(
-        mcpServers &&
-          typeof mcpServers === "object" &&
-          !Array.isArray(mcpServers) &&
-          (MCP_SERVER_NAME in mcpServers || LEGACY_MCP_SERVER_NAME in mcpServers)
-      ),
-      pluginInstalled: await claudePluginInstalled(homeDir),
-      files: {
-        bootstrap: claudeMemory,
-        mcpConfig: claudeConfig,
-        projectProgress
-      }
-    };
-  }
-
-  if (agent === "hermes") {
-    const commandRunner = options.commandRunner ?? defaultCommandRunner;
-    const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
-    const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
-    const skills = parseHermesSkillList(skillList.stdout);
-    const servers = parseHermesMcpServers(mcpList.stdout);
-    const skillName = !skills.has(HERMES_SKILL_NAME) && skills.has("project-progress") ? "project-progress" : HERMES_SKILL_NAME;
-    const mcpName = !servers.has(HERMES_MCP_NAME) && servers.has(LEGACY_MCP_SERVER_NAME) ? LEGACY_MCP_SERVER_NAME : HERMES_MCP_NAME;
-    const serverState = servers.get(mcpName);
-    return {
-      agent,
-      projectInitialized: await pathExists(projectProgress),
-      bootstrapInstalled: false,
-      mcpConfigured: Boolean(serverState?.enabled),
-      skillInstalled: skills.has(skillName),
-      files: {
-        skill: `Hermes skill: ${skillName}`,
-        mcpConfig: `Hermes MCP server: ${mcpName}`,
-        projectProgress
-      }
-    };
-  }
-
-  const codexAgents = path.join(homeDir, ".codex", "AGENTS.md");
-  let codexSkill = path.join(homeDir, ".codex", "skills", "breadcrumbs", "SKILL.md");
-  const legacySkill = path.join(homeDir, ".codex", "skills", "awesome-progress-tracker", "SKILL.md");
-  if (!(await pathExists(codexSkill)) && await pathExists(legacySkill)) codexSkill = legacySkill;
-  const codexConfig = path.join(homeDir, ".codex", "config.toml");
-  return {
-    agent,
-    projectInitialized: await pathExists(projectProgress),
-    bootstrapInstalled: await fileContains(codexAgents, BOOTSTRAP_START),
-    mcpConfigured: await fileContains(codexConfig, CODEX_MCP_START),
-    skillInstalled: await pathExists(codexSkill),
-    files: {
-      bootstrap: codexAgents,
-      skill: codexSkill,
-      mcpConfig: codexConfig,
-      projectProgress
-    }
-  };
+  const projectProgress = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
+  return agent === "hermes"
+    ? hermesStatus(options, projectProgress)
+    : fileProviderStatus(agent, homeDirectory(options), options, projectProgress);
 }
 
 async function checkNpx(): Promise<DoctorCheck> {
@@ -784,7 +264,12 @@ async function checkNpx(): Promise<DoctorCheck> {
   }
 
   try {
-    await execFileAsync("npx", ["--version"], { timeout: 10000 });
+    // On Windows npx ships as a .cmd shim, which execFile cannot launch directly.
+    if (process.platform === "win32") {
+      await execFileAsync("cmd.exe", ["/d", "/c", "npx --version"], { timeout: 10000, windowsHide: true });
+    } else {
+      await execFileAsync("npx", ["--version"], { timeout: 10000 });
+    }
     return { name: "npx", ok: true, message: "npx is available" };
   } catch {
     return { name: "npx", ok: false, message: "npx is not available on PATH" };
@@ -830,84 +315,12 @@ function checkRoots(progressPath: string, projectInitialized: boolean): DoctorCh
   return { name: "roots", ok: true, message: `PROJECT_PROGRESS_ROOTS=${list}` };
 }
 
-export async function runDoctor(options: StatusOptions = {}): Promise<DoctorResult> {
+export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } = {}): Promise<DoctorResult> {
   const agent = options.agent ?? "claude";
-  const homeDir = options.homeDir ?? process.env.HOME ?? process.env.USERPROFILE;
-  if (!homeDir) throw new Error("Could not determine the user home directory.");
-
   if (agent === "hermes") {
-    const commandRunner = options.commandRunner ?? defaultCommandRunner;
     const projectPath = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
-    let hermesAvailable = false;
-    let hermesMessage = "Hermes CLI is available";
-    try {
-      await runHermesCommand(commandRunner, ["--version"]);
-      hermesAvailable = true;
-    } catch (error) {
-      hermesMessage = asErrorMessage(error);
-    }
-
-    let skillInstalled = false;
-    let skillMessage = "Hermes skill is missing";
-    let mcpConfigured = false;
-    let mcpDisabled = false;
-    let mcpMessage = "Hermes MCP server is missing";
-    let mcpName = HERMES_MCP_NAME;
-
-    if (hermesAvailable) {
-      try {
-        const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
-        const skills = parseHermesSkillList(skillList.stdout);
-        skillInstalled = skills.has(HERMES_SKILL_NAME) || skills.has("project-progress");
-        skillMessage = skillInstalled ? "Hermes skill is installed" : "Hermes skill is missing";
-      } catch (error) {
-        skillMessage = asErrorMessage(error);
-      }
-
-      try {
-        const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
-        const servers = parseHermesMcpServers(mcpList.stdout);
-        if (!servers.has(mcpName) && servers.has(LEGACY_MCP_SERVER_NAME)) mcpName = LEGACY_MCP_SERVER_NAME;
-        const serverState = servers.get(mcpName);
-        mcpDisabled = Boolean(serverState && !serverState.enabled);
-        mcpConfigured = Boolean(serverState?.enabled);
-        mcpMessage = mcpConfigured
-          ? "Hermes MCP server is installed"
-          : mcpDisabled
-            ? "Hermes MCP server is disabled"
-            : "Hermes MCP server is missing";
-      } catch (error) {
-        mcpMessage = asErrorMessage(error);
-      }
-    } else {
-      skillMessage = hermesMessage;
-      mcpMessage = hermesMessage;
-    }
-
-    let mcpConnectionOk = false;
-    let mcpConnectionMessage = mcpConfigured
-      ? "Hermes MCP connection has not been tested yet"
-      : mcpDisabled
-        ? "Hermes MCP server is disabled"
-        : "Hermes MCP server is not configured";
-
-    if (!hermesAvailable) {
-      mcpConnectionMessage = hermesMessage;
-    } else if (mcpConfigured) {
-      try {
-        await runHermesCommand(commandRunner, ["mcp", "test", mcpName]);
-        mcpConnectionOk = true;
-        mcpConnectionMessage = "Hermes MCP connection test passed";
-      } catch (error) {
-        mcpConnectionMessage = asErrorMessage(error);
-      }
-    }
-
     const checks: DoctorCheck[] = [
-      { name: "hermes", ok: hermesAvailable, message: hermesMessage },
-      { name: "skill", ok: skillInstalled, message: skillMessage },
-      { name: "mcp", ok: mcpConfigured, message: mcpMessage },
-      { name: "mcp-connection", ok: mcpConnectionOk, message: mcpConnectionMessage },
+      ...await hermesChecks(options),
       await checkIndexWritable(options.homeDir),
       checkRoots(projectPath, await pathExists(projectPath)),
       {
@@ -927,11 +340,12 @@ export async function runDoctor(options: StatusOptions = {}): Promise<DoctorResu
   }
 
   const status = await readStatus(options);
+  const mcpOnly = options.mcpOnly || options.scope === "project";
   // A plugin-only Claude install runs the server with node from the plugin root, so npx is not needed.
   const pluginOnly = status.pluginInstalled === true && !status.mcpConfigured;
   const checks: DoctorCheck[] = [
     ...(pluginOnly ? [] : [await checkNpx()]),
-    {
+    ...(mcpOnly ? [] : [{
       name: "bootstrap",
       ok: status.bootstrapInstalled || status.pluginInstalled === true,
       message: status.bootstrapInstalled
@@ -939,7 +353,7 @@ export async function runDoctor(options: StatusOptions = {}): Promise<DoctorResu
         : status.pluginInstalled
           ? "breadcrumbs plugin is installed (it provides the bootstrap via its SessionStart hook)"
           : "bootstrap instructions are missing"
-    },
+    }]),
     {
       name: "mcp",
       ok: status.mcpConfigured || status.pluginInstalled === true,
@@ -960,7 +374,7 @@ export async function runDoctor(options: StatusOptions = {}): Promise<DoctorResu
     }
   ];
 
-  if (agent === "codex") {
+  if (agent === "codex" && !mcpOnly) {
     checks.push({
       name: "skill",
       ok: status.skillInstalled === true,
@@ -1109,16 +523,17 @@ export async function resetProjectState(options: ProjectStateCommandOptions = {}
   };
 }
 
-function printDoctor(result: DoctorResult, json = false): void {
+function printDoctor(result: DoctorResult, json = false): number {
   if (json) {
     console.log(JSON.stringify(result));
-    return;
+  } else {
+    console.log(`doctor_agent: ${result.agent}`);
+    console.log(`doctor_ok: ${result.ok}`);
+    for (const check of result.checks) {
+      console.log(`${check.ok ? "ok" : "fail"} ${check.name}: ${check.message}`);
+    }
   }
-  console.log(`doctor_agent: ${result.agent}`);
-  console.log(`doctor_ok: ${result.ok}`);
-  for (const check of result.checks) {
-    console.log(`${check.ok ? "ok" : "fail"} ${check.name}: ${check.message}`);
-  }
+  return result.ok ? 0 : 1;
 }
 
 export interface CompactReport {
@@ -1154,28 +569,11 @@ export async function compactProject(options: { targetDir?: string; write?: bool
     repaired: plan.repaired,
     notes: plan.notes
   };
-  if (!options.write || plan.outputs.size === 0) return report;
+  if (!options.write || (plan.outputs.size === 0 && !await pathExists(path.join(progressDir, ".breadcrumbs-compact.json")))) return report;
 
   const written: string[] = [];
   try {
-    // Any change since planning means another writer is active; stop before the archive grows.
-    for (const [name, source] of sources) {
-      const filePath = path.join(progressDir, name);
-      if (sha256(await fs.readFile(filePath, "utf-8")) !== sha256(source.raw)) throw new ProgressConflictError(filePath);
-    }
-    // Archive first: a failure after this point duplicates text in Archive.md instead of losing it.
-    if (plan.run || plan.folded.length > 0) {
-      const eol = sources.get("Progress.md")!.eol;
-      await updateArchiveFile(progressDir, (current) =>
-        applyArchive(current.replace(/\r\n/g, "\n"), plan).replace(/\n/g, eol)
-      );
-      written.push("Archive.md");
-    }
-    for (const [name, text] of plan.outputs) {
-      const source = sources.get(name)!;
-      await writeFileAtomic(path.join(progressDir, name), text.replace(/\n/g, source.eol), sha256(source.raw));
-      written.push(name);
-    }
+    await writeCompaction(progressDir, sources, plan, written);
   } catch (error) {
     if (error instanceof ProgressConflictError) {
       throw new Error(withWritten(`${path.basename(error.filePath)} changed while compact was running; rerun compact.`, written));
@@ -1203,71 +601,46 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
     return 0;
   }
 
-  if (parsed.command === "install") {
-    const result = await installAgent({ agent: parsed.agent, roots: parsed.roots, scope: parsed.scope });
+  if (parsed.command === "install-mcp" || parsed.command === "install") {
+    const mcpOnly = parsed.command === "install-mcp" || parsed.scope === "project";
+    const options = { agent: parsed.agent, scope: parsed.scope, mcpOnly };
+    const result = await installAgent({ ...options, roots: parsed.roots });
     if (result.agent === "hermes") {
-      console.log("Installed Breadcrumbs Skill + MCP for Hermes.");
+      console.log(`Installed Breadcrumbs ${mcpOnly ? "MCP server" : "Skill + MCP"} for Hermes.`);
     } else {
-      console.log(`Installed Breadcrumbs bootstrap for ${result.agent}.`);
+      console.log(`Installed Breadcrumbs ${mcpOnly ? "MCP config" : "bootstrap"} for ${result.agent}.`);
     }
     for (const file of result.writtenFiles) {
       console.log(`- ${file}`);
     }
     if (result.agent === "hermes") {
-      console.log("Restart Hermes so it reloads the skill and MCP server.");
+      console.log(`Restart Hermes so it reloads the ${mcpOnly ? "" : "skill and "}MCP server.`);
       console.log(
         "Run `breadcrumbs status -g hermes` and `breadcrumbs doctor -g hermes` to verify setup."
       );
+    } else if (mcpOnly) {
+      console.log("Restart Claude Code/Codex so it reloads MCP config.");
     } else {
       console.log("Restart Claude Code/Codex so it reloads bootstrap instructions and MCP config.");
-      console.log("Run `breadcrumbs status` or `breadcrumbs doctor` to verify setup.");
+      console.log(`Run \`breadcrumbs doctor -g ${result.agent}\` to verify setup.`);
     }
     if (parsed.verify) {
-      printDoctor(await runDoctor({ agent: parsed.agent }));
-    }
-    return 0;
-  }
-
-  if (parsed.command === "install-mcp") {
-    const result = await installAgent({
-      agent: parsed.agent,
-      roots: parsed.roots,
-      scope: parsed.scope ?? "user",
-      mcpOnly: true
-    });
-    if (result.agent === "hermes") {
-      console.log("Installed Breadcrumbs MCP server for Hermes.");
-    } else {
-      console.log(`Installed Breadcrumbs MCP config for ${result.agent}.`);
-    }
-    for (const file of result.writtenFiles) {
-      console.log(`- ${file}`);
-    }
-    if (result.agent === "hermes") {
-      console.log("Restart Hermes so it reloads the MCP server.");
-      console.log(
-        "Run `breadcrumbs status -g hermes` and `breadcrumbs doctor -g hermes` to verify setup."
-      );
-    } else {
-      console.log("Restart Claude Code/Codex so it reloads MCP config.");
-    }
-    if (parsed.verify) {
-      printDoctor(await runDoctor({ agent: parsed.agent }));
+      return printDoctor(await runDoctor(options));
     }
     return 0;
   }
 
   if (parsed.command === "doctor") {
-    const result = await runDoctor({ agent: parsed.agent });
-    printDoctor(result, parsed.json);
-    return result.ok ? 0 : 1;
+    return printDoctor(await runDoctor({ agent: parsed.agent, scope: parsed.scope }), parsed.json);
   }
 
   if (parsed.command === "uninstall") {
     const result = parsed.scope === "project"
-      ? await uninstallProjectMcp()
+      ? await uninstallProjectMcp(process.cwd(), parsed.agent)
       : await uninstallAgent({ agent: parsed.agent });
-    if (result.agent === "hermes") {
+    if (parsed.scope === "project") {
+      console.log(`Removed project MCP config for ${result.agent}.`);
+    } else if (result.agent === "hermes") {
       console.log("Removed Breadcrumbs Skill + MCP for Hermes.");
     } else {
       console.log(`Removed Breadcrumbs bootstrap for ${result.agent}.`);
@@ -1279,7 +652,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   }
 
   if (parsed.command === "status") {
-    const status = await readStatus({ agent: parsed.agent });
+    const status = await readStatus({ agent: parsed.agent, scope: parsed.scope });
     console.log(`agent: ${status.agent}`);
     console.log(`project_initialized: ${status.projectInitialized}`);
     console.log(`bootstrap_installed: ${status.bootstrapInstalled}`);
@@ -1366,7 +739,9 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  runCli().catch((error: unknown) => {
+  runCli().then((code) => {
+    process.exitCode = code;
+  }).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message);
     process.exitCode = 1;

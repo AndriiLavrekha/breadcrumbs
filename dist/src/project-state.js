@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeTextAtomic } from "./fs-util.js";
+import { enqueueWrite, writeTextAtomic } from "./fs-util.js";
 function defaultHomeDir() {
     return (process.env.AWESOME_PROGRESS_TRACKER_HOME ??
         process.env.PLUGIN_DATA ??
@@ -29,8 +29,15 @@ async function readStateFile(options = {}) {
     try {
         const raw = await fs.readFile(filePath, "utf-8");
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.schemaVersion === 1 && typeof parsed.projects === "object")
+        if (parsed?.schemaVersion === 1 && parsed.projects && typeof parsed.projects === "object" && !Array.isArray(parsed.projects)) {
+            for (const [key, entry] of Object.entries(parsed.projects)) {
+                if (typeof entry?.path !== "string" || typeof entry.updatedAt !== "string" ||
+                    !["unknown", "opted-in", "opted-out", "initialized"].includes(entry.state)) {
+                    delete parsed.projects[key];
+                }
+            }
             return parsed;
+        }
     }
     catch (error) {
         // A missing or unparseable file starts empty; permission and other I/O errors still surface.
@@ -52,33 +59,26 @@ export async function listProjectTrackingStates(options = {}) {
     const stateFile = await readStateFile(options);
     return Object.values(stateFile.projects).sort((left, right) => left.path.localeCompare(right.path));
 }
-// shortcut: read-modify-write without a lock, so two sessions writing at the same instant can lose one update;
-// writes happen about once per project per session, revisit if opt-outs go missing.
+function updateState(projectPath, state, options) {
+    return enqueueWrite(projectStatePath(options), async () => {
+        const file = await readStateFile(options);
+        const key = normalizeProjectPath(projectPath);
+        const existed = key in file.projects;
+        file.updatedAt = (options.now ?? new Date()).toISOString();
+        const entry = state === "unknown"
+            ? unknownEntry(projectPath)
+            : { path: displayProjectPath(projectPath), state, updatedAt: file.updatedAt };
+        if (state === "unknown")
+            delete file.projects[key];
+        else
+            file.projects[key] = entry;
+        await writeStateFile(file, options);
+        return { entry, existed };
+    });
+}
 export async function setProjectTrackingState(projectPath, state, options = {}) {
-    const stateFile = await readStateFile(options);
-    const normalized = normalizeProjectPath(projectPath);
-    const updatedAt = (options.now ?? new Date()).toISOString();
-    stateFile.updatedAt = updatedAt;
-    if (state === "unknown") {
-        delete stateFile.projects[normalized];
-        await writeStateFile(stateFile, options);
-        return unknownEntry(projectPath);
-    }
-    const entry = {
-        path: displayProjectPath(projectPath),
-        state,
-        updatedAt
-    };
-    stateFile.projects[normalized] = entry;
-    await writeStateFile(stateFile, options);
-    return entry;
+    return (await updateState(projectPath, state, options)).entry;
 }
 export async function resetProjectTrackingState(projectPath, options = {}) {
-    const stateFile = await readStateFile(options);
-    const normalized = normalizeProjectPath(projectPath);
-    const existed = normalized in stateFile.projects;
-    delete stateFile.projects[normalized];
-    stateFile.updatedAt = (options.now ?? new Date()).toISOString();
-    await writeStateFile(stateFile, options);
-    return existed;
+    return (await updateState(projectPath, "unknown", options)).existed;
 }

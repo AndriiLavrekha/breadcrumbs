@@ -37,6 +37,21 @@ thinking content is never emitted as an action and so cannot satisfy a
 events, its tokens are charged to the first, so `tokens-to-correct` includes
 the whole message that contained the correct action.
 
+### Replay check
+
+The synthetic [replay fixture](fixtures/replay.jsonl) is independent of the measured runs. Run these commands from the repository root.
+
+```sh
+npm run bench -- normalize bench/fixtures/replay.jsonl bench/dist/replay.jsonl --root /tmp/run
+npm run bench -- score 01-interrupted-refactor bench/dist/replay.jsonl
+```
+
+Expect 23 tokens through step 3 of 5, 29 tokens total, one duplicate-work event and one wrong-file touch. The test replays the same fixture with Windows and POSIX paths.
+
+Normalization ignores sidechains, non-assistant records, incomplete JSON lines and duplicate record UUIDs. Identical actions without a UUID remain distinct. Distinct records sharing a message ID retain their actions, with the largest cumulative usage total assigned once to the message's first action. A message without text or tool actions contributes no step or charge. Missing usage counters count as zero. Invalid counters stop normalization with the line number.
+
+### Scoring
+
 The agent driven for a run must not have seen the fixture or its
 `expected.json`. An agent that helped build the harness knows the answer key,
 and its score measures recall rather than resumption.

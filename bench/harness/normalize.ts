@@ -1,23 +1,23 @@
 import type { TranscriptEvent } from "./transcript.js";
 
-interface Usage {
-  input_tokens?: number;
-  cache_creation_input_tokens?: number;
-  output_tokens?: number;
-}
-
 // Billed tokens for one assistant step: what the step actually cost to produce.
 // Cache reads are excluded. They are dominated by the unchanged system prompt
 // being re-read every turn, which says nothing about how well the agent
 // resumed, and counting them would make a long session look expensive no
 // matter how directly it reached the answer.
-function billedTokens(usage: Usage | undefined): number {
-  if (!usage) return 0;
-  return (
-    (usage.input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.output_tokens ?? 0)
-  );
+function billedTokens(usage: Record<string, unknown> | undefined, line: number): number {
+  if (usage === undefined) return 0;
+  const invalid = () => new Error(`session line ${line} has invalid usage`);
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) throw invalid();
+  let total = 0;
+  for (const key of ["input_tokens", "cache_creation_input_tokens", "output_tokens"]) {
+    const count = usage[key];
+    if (count === undefined) continue;
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw invalid();
+    total += count;
+  }
+  if (!Number.isSafeInteger(total)) throw invalid();
+  return total;
 }
 
 function slashes(value: string): string {
@@ -33,9 +33,9 @@ function relativize(filePath: string, root: string): string {
   const prefix = slashes(root) + "/";
   // Windows paths differ in case between what the shell reports and what the
   // tool recorded, so compare case-insensitively but return the recorded form.
-  return filePath.toLowerCase().startsWith(prefix.toLowerCase())
-    ? filePath.slice(prefix.length)
-    : filePath;
+  const windows = /^[a-z]:\//i.test(prefix) || prefix.startsWith("//");
+  const inside = windows ? filePath.toLowerCase().startsWith(prefix.toLowerCase()) : filePath.startsWith(prefix);
+  return inside ? filePath.slice(prefix.length) : filePath;
 }
 
 function toolPath(input: Record<string, unknown> | undefined, root: string): string {
@@ -57,8 +57,10 @@ function toolPath(input: Record<string, unknown> | undefined, root: string): str
 // budget and would otherwise be scored as if the main agent had said it.
 export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[] {
   const events: TranscriptEvent[] = [];
+  const seen = new Set<string>();
+  const messages = new Map<string, { first?: TranscriptEvent; tokens: number }>();
 
-  for (const line of jsonl.split(/\r?\n/)) {
+  for (const [index, line] of jsonl.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
 
@@ -73,22 +75,23 @@ export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[]
       continue;
     }
 
-    if (record.type !== "assistant" || record.isSidechain === true) continue;
+    if (record?.type !== "assistant" || record.isSidechain === true) continue;
 
-    const message = record.message as { content?: unknown; usage?: Usage } | undefined;
+    if (typeof record.uuid === "string" && record.uuid) {
+      if (seen.has(record.uuid)) continue;
+      seen.add(record.uuid);
+    }
+
+    const message = record.message as { id?: unknown; content?: unknown; usage?: Record<string, unknown> } | undefined;
     const content = Array.isArray(message?.content) ? (message.content as Record<string, unknown>[]) : [];
 
-    let remaining = billedTokens(message?.usage);
+    const start = events.length;
     for (const block of content) {
-      const emit = (event: TranscriptEvent): void => {
-        events.push({ ...event, tokens: remaining });
-        remaining = 0;
-      };
-
+      if (!block) continue;
       if (block.type === "text" && typeof block.text === "string") {
-        emit({ kind: "assistant", text: block.text, tokens: 0, name: "", path: "" });
+        events.push({ kind: "assistant", text: block.text, tokens: 0, name: "", path: "" });
       } else if (block.type === "tool_use" && typeof block.name === "string") {
-        emit({
+        events.push({
           kind: "tool",
           text: "",
           tokens: 0,
@@ -97,6 +100,14 @@ export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[]
         });
       }
     }
+
+    // Distinct records may carry separate blocks of one message with cumulative usage.
+    const id = typeof message?.id === "string" ? message.id : "";
+    const previous = messages.get(id);
+    const first = previous?.first ?? events[start];
+    const tokens = Math.max(previous?.tokens ?? 0, billedTokens(message?.usage, index + 1));
+    if (id) messages.set(id, { first, tokens });
+    if (first) first.tokens = tokens;
   }
 
   return events;

@@ -12,4 +12,7 @@ function findPackageRoot() {
     return directory;
 }
 export const PACKAGE_ROOT = findPackageRoot();
+export const MCP_SERVER_NAME = "breadcrumbs";
+export const LEGACY_MCP_SERVER_NAME = "awesome-progress-tracker";
+export const PACKAGE_SPEC = "github:AndriiLavrekha/breadcrumbs";
 export const PACKAGE_VERSION = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf-8")).version;

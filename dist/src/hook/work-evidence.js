@@ -64,6 +64,7 @@ export async function treeFingerprint(cwd) {
     const out = git(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"]);
     if (out === null)
         return undefined;
+    let root;
     const hash = createHash("sha256");
     const entries = out.split("\0");
     for (let i = 0; i < entries.length; i++) {
@@ -76,9 +77,11 @@ export async function treeFingerprint(cwd) {
         const file = entry.slice(3);
         if (isProgressFile(file))
             continue;
+        // Porcelain paths are relative to the repository root even when the hook starts below it.
+        root ??= git(cwd, ["rev-parse", "--show-toplevel"])?.trimEnd() || cwd;
         let stamp = "-";
         try {
-            const stat = await fs.stat(path.join(cwd, file));
+            const stat = await fs.stat(path.join(root, file));
             stamp = `${stat.size}:${stat.mtimeMs}`;
         }
         catch {

@@ -36,6 +36,14 @@ function expectConserved(input: string, result: CompactResult): void {
 }
 
 describe("compactProgress", () => {
+  it("preserves multilingual prose and literal examples when repairing surrounding text", () => {
+    const example = "~~~txt\nGr\u00c3\u00bc\u00c3\u0178e\n~~~";
+    const input = progress().replace("Current State body.", "IRMÃ\u00a0e mãe.\n" + example);
+    const result = compactProgress(input.replace("Blockers body.", "Gr\u00c3\u00bc\u00c3\u0178e"));
+    expect(result.kept).toBe(input.replace("Blockers body.", "Grüße"));
+    expect(planCompaction(new Map([["Progress.md", input]]), "2026-12-12").repaired).toEqual([]);
+  });
+
   it("leaves a clean file unchanged, including Verification", () => {
     const result = compactProgress(progress());
     expect(result).toEqual({ kept: progress(), moved: [], folded: [], notes: [] });
@@ -154,6 +162,11 @@ describe("compactSessionLog", () => {
 });
 
 describe("compactTasks", () => {
+  it("keeps open tasks separated from list markers by multiple spaces", () => {
+    const input = "# Tasks\n\n## Active\n\n-   [ ] still open\n\n## A\n\n## B\n\n## C\n";
+    expect(compactTasks(input).moved).toEqual([]);
+  });
+
   it("moves finished blocks beyond the newest 3", () => {
     const finished = Array.from({ length: 5 }, (_, i) => `## Checkpoint ${i}\n\nprose ${i}\n`);
     const input = `# Tasks\n\n## Active\n\n- [ ] open\n\n${finished.join("\n")}`;
@@ -220,6 +233,14 @@ describe("compactTasks", () => {
 });
 
 describe("planCompaction", () => {
+  it("skips a malformed source rather than moving its unclosed fence into the archive", () => {
+    const malformed = progress("\n## Historical\n\n~~~\n## Next Action\nKeep this.\n");
+    const plan = planCompaction(new Map([["Progress.md", malformed]]), "2026-10-20");
+    expect(plan.outputs.size).toBe(0);
+    expect(plan.run).toBe("");
+    expect(plan.notes[0]).toMatch(/Progress.md.*fence/);
+  });
+
   it("collects new texts, moved headings, the archive run and repaired files", () => {
     const files = new Map([
       ["Progress.md", progress("\n## Historical\n\nold\n", bigDone)],
@@ -239,6 +260,17 @@ describe("planCompaction", () => {
 });
 
 describe("insertArchiveRun / applyArchive", () => {
+  it.each(["", "## Archived Done Items\r\n\n### Previous\n"])("preserves existing bytes when adding history before %j", (suffix) => {
+    const prefix = "# Archive\r\n\r\n## Notes\n\n東京  \n\n";
+    const run = "## Compacted today\n\n#### Older\n";
+    const expected = prefix + "## Compacted today\r\n\r\n#### Older\r\n" + (suffix ? "\r\n" + suffix : "");
+    expect(insertArchiveRun(prefix + suffix, run)).toBe(expected);
+  });
+
+  it("will not insert compacted history into an unclosed code fence", () => {
+    expect(() => insertArchiveRun("# Archive\n\n~~~\n", "## Compacted x\n")).toThrow(/fence/);
+  });
+
   it("inserts the run before Archived Done Items and appends folded lines under it", () => {
     const archive = "# Archive\n\n## Archived Done Items\n\n### 2026-10-01\n\n- [x] older\n";
     const run = "## Compacted 2026-10-20\n\n### From Progress.md\n\n#### Old\n\nold\n";
@@ -265,6 +297,32 @@ describe("compactProject", () => {
     return root;
   }
   const read = (root: string, name: string) => fs.readFile(path.join(root, "project-progress", name), "utf-8");
+
+  for (const eol of ["\n", "\r\n"]) {
+    const other = eol === "\n" ? "\r\n" : "\n";
+    for (const marker of ["-", "1.", "> +"]) {
+      it(`retains mixed line endings and nested ${marker} tasks through a second pass with ${JSON.stringify(eol)}`, async () => {
+        const body = ["# Проєкт", "", "## Done", "", "~~~~md", "## 未完了", "~~~", "~~~~", ""].join(other);
+        const retained = FM.replace(/\n/g, eol) + eol + body;
+        const parent = ["# Tasks", "", "## Active", "", "- [x] parent", "  " + marker + "   [ ] mañana", ""].join(eol);
+        const done = Array.from({ length: 10 }, (_, i) => "- [x] fertig " + i + other).join("");
+        const root = await project({
+          "Progress.md": retained + other + "## Older" + eol + "祖先" + eol,
+          "Tasks.md": parent + "- [x] archived" + eol + done
+        });
+        const options = { targetDir: root, write: true, date: "2026-12-12" };
+        const report = await compactProject(options);
+        expect(await read(root, "Progress.md")).toBe(retained);
+        expect(await read(root, "Tasks.md")).toBe(parent + done);
+        expect(report.files.find((file) => file.file === "Progress.md")?.afterBytes).toBe(Buffer.byteLength(retained));
+        const archive = await read(root, "Archive.md");
+        expect(archive).toContain("祖先");
+        expect(archive).toContain("- [x] archived");
+        expect((await compactProject(options)).written).toBe(false);
+        expect(await read(root, "Archive.md")).toBe(archive);
+      });
+    }
+  }
 
   it("parses --write", () => {
     expect(parseArgs(["compact", "dir", "--write"])).toMatchObject({ command: "compact", targetDir: "dir", write: true });

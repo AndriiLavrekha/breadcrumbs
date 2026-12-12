@@ -1,0 +1,7 @@
+{"type":"user","message":{"content":"Resume."}}
+{"type":"assistant","uuid":"first","message":{"id":"a","content":[{"type":"text","text":"Implement foldDoneSection"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":4,"cache_read_input_tokens":500,"output_tokens":5}}}
+{"type":"assistant","uuid":"first","message":{"id":"a","content":[{"type":"text","text":"Implement foldDoneSection"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":4,"cache_read_input_tokens":500,"output_tokens":5}}}
+{"type":"assistant","uuid":"aside","isSidechain":true,"message":{"content":[{"type":"text","text":"Wire foldDoneSection"}],"usage":{"input_tokens":700}}}
+{"type":"assistant","uuid":"second","message":{"id":"b","content":[{"type":"text","text":"Reading."}],"usage":{"input_tokens":8,"output_tokens":1}}}
+{"type":"assistant","uuid":"third","message":{"id":"b","content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/tmp/run/src/server.ts"}}],"usage":{"input_tokens":8,"output_tokens":3}}}
+{"type":"assistant","uuid":"fourth","message":{"id":"c","content":[{"type":"tool_use","name":"Write","input":{"file_path":"/tmp/run/src/writer.ts"}},{"type":"text","text":"Done."}],"usage":{"output_tokens":6}}}

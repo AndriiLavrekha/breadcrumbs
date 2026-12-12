@@ -1,0 +1,62 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { helpText, parseArgs } from "../../src/cli.js";
+import { toolDefinitions } from "../../src/mcp/server.js";
+
+const readme = readFileSync("README.md", "utf8");
+const manual = readFileSync("MANUAL_TESTING.md", "utf8");
+const providerRows = manual.split(/\r?\n/).filter((line) => line.startsWith("| "));
+
+describe("release documentation", () => {
+  it("lists the same tools in README.md, MANUAL_TESTING.md and the server", () => {
+    const tools = toolDefinitions.map(({ name }) => name).sort();
+    const table = readme.split("| Tool | What it does |")[1]?.split(/\r?\n\r?\n/)[0] ?? "";
+    expect([...table.matchAll(/^\| `(\w+)` \|/gm)].map((match) => match[1]).sort(), "README.md tool table").toEqual(tools);
+    const checklist = manual.split(/\r?\n/).find((line) => line.includes("lists exactly"));
+    expect(checklist?.match(/\b[a-z]+_[a-z_]+\b/g)?.sort(), "MANUAL_TESTING.md M1 tool list").toEqual(tools);
+  });
+
+  it("documents plugin paths and hook capabilities for each provider", () => {
+    const codex = JSON.parse(readFileSync(".codex-plugin/plugin.json", "utf8"));
+    const row = (label: string) => {
+      const line = providerRows.find((candidate) => candidate.startsWith("| " + label));
+      expect(line, "MANUAL_TESTING.md provider table " + label).toBeDefined();
+      return line!.split("|").slice(2, -1).map((cell) => cell.trim());
+    };
+    expect(row("MCP server (" + toolDefinitions.length + " tools)")).toEqual([
+      "plugin `.mcp.json`", "plugin `" + codex.mcpServers.slice(2) + "`", "`mcp_config.json`", "managed by `install -g hermes`"
+    ]);
+    expect(row("Skill `breadcrumbs`")).toEqual(["plugin", "plugin", "`SKILL.md` copied in", "managed by `install -g hermes`"]);
+    const hooks = ["hooks/hooks.json", codex.hooks].map((file) => JSON.parse(readFileSync(file, "utf8")).hooks);
+    for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse"]) {
+      const label = event === "UserPromptSubmit" ? "SessionStart" : event;
+      const supported = hooks.map((manifest, i) => manifest[event]?.length ? (i ? "yes, after trust" : "yes") : "no");
+      expect(row("`" + label + "`")).toEqual([...supported, "no", "no"]);
+    }
+    const stop = hooks.map((manifest) => {
+      const command = manifest.Stop[0].hooks[0].command;
+      return command.includes("stop-soft") ? "advisory only (`stop-soft`)" : "blocks once, then advisory";
+    });
+    expect(row("`Stop`")).toEqual([...stop, "no", "no"]);
+  });
+
+  it("accepts the CLI examples in README.md and the testing guides", () => {
+    const commands = [...helpText().matchAll(/^  breadcrumbs (state \w+|\S+)/gm)].map((match) => match[1]);
+    for (const file of ["README.md", "TESTING.md", "MANUAL_TESTING.md"]) {
+      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      const examples = lines.flatMap((line) => {
+        const command = line.match(/^(?:npx [^`]+? )?(?:breadcrumbs|bc) ([^#]+)/);
+        const inline = [...line.matchAll(/`(?:npx [^`]+? )?(?:breadcrumbs|bc|\.\.\.) ([^`]+)`/g)];
+        return command ? [command[1]] : inline.map((match) => match[1]);
+      });
+      expect(examples.length, file).toBeGreaterThan(0);
+      for (const example of examples) {
+        const expanded = example.replace(/[\[\]]/g, "").replace("\\|", "");
+        const args = expanded.match(/"[^"]*"|\S+/g)!;
+        const command = args[0] === "state" ? args.slice(0, 2).join(" ") : args[0];
+        expect(commands, file + " " + example).toContain(command);
+        expect(() => parseArgs(args), file + " " + example).not.toThrow();
+      }
+    }
+  });
+});

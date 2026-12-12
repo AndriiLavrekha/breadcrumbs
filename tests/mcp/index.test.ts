@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   indexJsonPath,
   indexMarkdownPath,
+  renderProjectsMarkdown,
   readProjectIndex,
   refreshProjectIndex,
   upsertIndexedProject
@@ -32,6 +33,38 @@ function summary(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
 }
 
 describe("project index", () => {
+  it("keeps pipes and newlines in one Markdown table cell", () => {
+    const markdown = renderProjectsMarkdown({
+      schemaVersion: 1, updatedAt: "", projects: [summary({ path: "/repo|a\nb", updated: "x|y" })]
+    });
+    expect(markdown).toContain("| x\\|y | Continue | /repo\\|a b |");
+  });
+
+  it("preserves simultaneous upserts and updates an existing Markdown index", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-race-"));
+    await refreshProjectIndex([], [], { homeDir });
+    await Promise.all(["Alpha", "Beta", "Gamma"].map((project) =>
+      upsertIndexedProject(summary({ project, progressPath: path.join(homeDir, project, "Progress.md") }), { homeDir })
+    ));
+    expect((await readProjectIndex({ homeDir })).projects.map((p) => p.project)).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect(await fs.readFile(indexMarkdownPath(homeDir), "utf-8")).toContain("| Gamma |");
+  });
+
+  it("merges relative and absolute references to the same progress file", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-path-"));
+    const file = path.join("demo", "project-progress", "Progress.md");
+    await upsertIndexedProject(summary({ progressPath: file }), { homeDir });
+    await upsertIndexedProject(summary({ progressPath: path.resolve(file) }), { homeDir });
+    expect((await readProjectIndex({ homeDir })).projects).toHaveLength(1);
+  });
+
+  it("discards malformed rows without losing valid cached projects", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-row-"));
+    await upsertIndexedProject(summary(), { homeDir });
+    await fs.writeFile(indexJsonPath(homeDir), JSON.stringify({ projects: [null, {}, summary(), { ...summary(), nextAction: 42 }] }));
+    expect((await readProjectIndex({ homeDir })).projects).toEqual([summary()]);
+  });
+
   it("refreshes JSON and Markdown indexes from discovered projects", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-index-"));
 

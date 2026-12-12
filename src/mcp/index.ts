@@ -1,13 +1,15 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, writeTextAtomic } from "../fs-util.js";
-import { discoverProjects } from "./discovery.js";
+import { enqueueWrite, pathExists, writeTextAtomic } from "../fs-util.js";
+import { discoverProjectsWithDiagnostics, type DiscoveryDiagnostics } from "./discovery.js";
 import type { ProjectSummary } from "./schema.js";
 
 export interface ProjectIndex {
   schemaVersion: 1;
   updatedAt: string;
+  lastFullScanAt?: string;
+  scannedRoots?: string[];
   projects: ProjectSummary[];
 }
 
@@ -38,7 +40,7 @@ function sortProjects(projects: ProjectSummary[]): ProjectSummary[] {
 }
 
 function projectKey(project: ProjectSummary): string {
-  return project.progressPath || `${project.path}/${project.project}`;
+  return normalizePath(project.progressPath) || `${project.path}/${project.project}`;
 }
 
 export function mergeProjects(existing: ProjectSummary[], incoming: ProjectSummary[]): ProjectSummary[] {
@@ -48,10 +50,14 @@ export function mergeProjects(existing: ProjectSummary[], incoming: ProjectSumma
   return sortProjects([...byKey.values()]);
 }
 
+export function scanRoots(roots: string[]): string[] {
+  return [...new Set(roots.map(normalizePath))].sort();
+}
+
 function normalizePath(value: string): string {
   if (!value) return "";
   const resolved = path.resolve(value).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved || "/";
 }
 
 export function isUnderRoots(targetPath: string, roots: string[]): boolean {
@@ -60,7 +66,7 @@ export function isUnderRoots(targetPath: string, roots: string[]): boolean {
   return roots.some((root) => {
     const normalizedRoot = normalizePath(root);
     if (!normalizedRoot) return false;
-    return target === normalizedRoot || target.startsWith(`${normalizedRoot}/`);
+    return target === normalizedRoot || target.startsWith(normalizedRoot === "/" ? "/" : `${normalizedRoot}/`);
   });
 }
 
@@ -88,9 +94,8 @@ export function rootsHint(roots: string[], projects: ProjectSummary[]): string |
 export function renderProjectsMarkdown(index: ProjectIndex): string {
   const rows = index.projects
     .map((project) => {
-      const safeProject = project.project.replace(/\|/g, "\\|");
-      const safeNextAction = project.nextAction.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
-      return `| ${safeProject} | ${project.status} | ${project.updated} | ${safeNextAction} | ${project.path} |`;
+      const cells = [project.project, project.status, project.updated, project.nextAction, project.path];
+      return `| ${cells.map((cell) => cell.replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|")).join(" | ")} |`;
     })
     .join("\n");
 
@@ -102,6 +107,12 @@ Updated: ${index.updatedAt}
 | --- | --- | --- | --- | --- |
 ${rows}
 `;
+}
+
+function isCachedProject(row: ProjectSummary | null): row is ProjectSummary {
+  return !!row && typeof row.progressPath === "string" && row.progressPath.length > 0 &&
+    typeof row.project === "string" && typeof row.path === "string" &&
+    typeof row.status === "string" && typeof row.updated === "string" && typeof row.nextAction === "string";
 }
 
 export async function readProjectIndex(options: ProjectIndexOptions = {}): Promise<ProjectIndex> {
@@ -127,7 +138,10 @@ export async function readProjectIndex(options: ProjectIndexOptions = {}): Promi
   return {
     schemaVersion: 1,
     updatedAt: String(parsed.updatedAt ?? ""),
-    projects: Array.isArray(parsed.projects) ? parsed.projects : []
+    lastFullScanAt: typeof parsed.lastFullScanAt === "string" ? parsed.lastFullScanAt : undefined,
+    scannedRoots: Array.isArray(parsed.scannedRoots) && parsed.scannedRoots.every((root) => typeof root === "string")
+      ? parsed.scannedRoots : undefined,
+    projects: Array.isArray(parsed.projects) ? parsed.projects.filter(isCachedProject) : []
   };
 }
 
@@ -144,40 +158,48 @@ export async function refreshProjectIndex(
   projectRoots: string[],
   exclude: string[],
   options: ProjectIndexOptions = {}
-): Promise<ProjectIndex> {
-  const existing = await readProjectIndex(options);
-  const discovered = await discoverProjects({ projectRoots, exclude });
-  const discoveredKeys = new Set(discovered.map((project) => project.progressPath));
+): Promise<ProjectIndex & { diagnostics?: DiscoveryDiagnostics }> {
+  return enqueueWrite(indexJsonPath(options.homeDir), async () => {
+    const { projects, diagnostics } = await discoverProjectsWithDiagnostics({ projectRoots, exclude });
+    const existing = await readProjectIndex(options);
+    const kept: ProjectSummary[] = [];
+    for (const project of existing.projects) {
+      // Only a successful scan is authoritative. Keep the last known summary during an outage.
+      if (isUnderRoots(project.progressPath, diagnostics.unreadableDirectories) ||
+          diagnostics.unreadableFiles.includes(project.progressPath) ||
+          (!isUnderRoots(project.progressPath, projectRoots) && await pathExists(project.progressPath))) {
+        kept.push(project);
+      }
+    }
 
-  // Discovery is authoritative for the scanned roots. Keep an existing entry only when it is
-  // not rediscovered, not inside a scanned root (those are fully re-derived from disk), and its
-  // Progress.md still exists. This prunes deleted, moved, and out-of-scope projects instead of
-  // accumulating them forever.
-  const kept: ProjectSummary[] = [];
-  for (const project of existing.projects) {
-    if (discoveredKeys.has(project.progressPath)) continue;
-    if (isUnderRoots(project.progressPath, projectRoots)) continue;
-    if (!(await pathExists(project.progressPath))) continue;
-    kept.push(project);
-  }
-
-  const updated: ProjectIndex = {
-    schemaVersion: 1,
-    updatedAt: (options.now ?? new Date()).toISOString(),
-    projects: mergeProjects(kept, discovered)
-  };
-  await writeProjectIndex(updated, options);
-  return updated;
+    const partial = diagnostics.unreadableDirectories.length > 0 || diagnostics.unreadableFiles.length > 0;
+    const updatedAt = (options.now ?? new Date()).toISOString();
+    const updated: ProjectIndex = {
+      schemaVersion: 1,
+      updatedAt,
+      lastFullScanAt: partial ? existing.lastFullScanAt : updatedAt,
+      scannedRoots: partial ? undefined : scanRoots(projectRoots),
+      projects: mergeProjects(kept, projects)
+    };
+    await writeProjectIndex(updated, options);
+    if (partial) {
+      return { ...updated, diagnostics };
+    }
+    return updated;
+  });
 }
 
 export async function upsertIndexedProject(project: ProjectSummary, options: ProjectIndexOptions = {}): Promise<void> {
-  const existing = await readProjectIndex(options);
-  await writeProjectIndex(
-    {
-      schemaVersion: 1,
-      updatedAt: (options.now ?? new Date()).toISOString(),
-      projects: mergeProjects(existing.projects, [project])
-    },
-    { ...options, writeMarkdown: false }
-  );
+  return enqueueWrite(indexJsonPath(options.homeDir), async () => {
+    const existing = await readProjectIndex(options);
+    const writeMarkdown = options.writeMarkdown ?? await pathExists(indexMarkdownPath(options.homeDir));
+    await writeProjectIndex(
+      {
+        ...existing,
+        updatedAt: (options.now ?? new Date()).toISOString(),
+        projects: mergeProjects(existing.projects, [project])
+      },
+      { ...options, writeMarkdown }
+    );
+  });
 }

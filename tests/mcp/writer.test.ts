@@ -3,6 +3,7 @@ import { promises as fs, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { sha256 } from "../../src/hash.js";
+import { extractSection, parseFrontmatter } from "../../src/mcp/markdown.js";
 import {
   FOLD_THRESHOLD,
   ProgressConflictError,
@@ -21,6 +22,57 @@ import {
 } from "../../src/mcp/writer.js";
 
 describe("MCP writer helpers", () => {
+  it("stops reads and replacements before the next top-level heading", () => {
+    const markdown = "## Next Action\n\nOld.\n\n# Notes\n\nKeep this.\n";
+    expect(extractSection(markdown, "Next Action")).toBe("Old.");
+    expect(replaceSection(markdown, "Next Action", "New.")).toBe(markdown.replace("Old.", "New."));
+  });
+
+  it("preserves CRLF in generated sections and inserted keys", () => {
+    const markdown = "---\r\n---\r\n\r\n## Next Action\r\n\r\nOld.\r\n";
+    const updated = replaceSection(markdown, "Next Action", "One\nTwo");
+    expect(replaceFrontmatterValue(updated, "updated", "today")).not.toMatch(/(?<!\r)\n/);
+  });
+
+  it("updates the same key the reader uses when spacing varies or a key repeats", () => {
+    const markdown = "---\nstatus: active\nstatus : blocked\n---\n";
+    expect(parseFrontmatter(replaceFrontmatterValue(markdown, "status", "done")).status).toBe("done");
+  });
+
+  it("refuses to bury existing metadata below a new frontmatter block", () => {
+    expect(() => replaceFrontmatterValue("---\nproject: Demo\n", "status", "done")).toThrow(/frontmatter/);
+  });
+
+  it("checks normalized structure and refuses unclosed fences in either document", () => {
+    expect(validateSectionContent("  ## Blockers")).toMatch(/heading/);
+    expect(validateSectionContent("  ---")).toMatch(/frontmatter/);
+    expect(validateSectionContent("~~~~js\ncode\n~~~")).toMatch(/fence/);
+    expect(validateSectionContent("~~~~js\ncode\n~~~~")).toBeUndefined();
+    expect(() => replaceSection("## Done\n~~~\n## Blockers\nKeep", "Done", "new")).toThrow(/fence/);
+  });
+
+  it("keeps oversized fenced Done content intact", () => {
+    const content = `~~~\n${"a".repeat(FOLD_THRESHOLD)}\n~~~`;
+    expect(foldDoneSection(content)).toEqual({ kept: content, archived: [] });
+  });
+
+  it("does not leave carriage returns on folded CRLF lines", () => {
+    const folded = foldDoneSection(`old\r\n${"a".repeat(FOLD_THRESHOLD)}`);
+    expect(folded.archived).toEqual(["old"]);
+  });
+
+  it("archives under the real heading even if another section follows", () => {
+    const source = "# Archive\n\n## Archived Done Items\n\n## Notes\n\nKeep.\n";
+    const updated = appendToArchive(source, ["done"]);
+    expect(extractSection(updated, "Archived Done Items")).toContain("done");
+    expect(extractSection(updated, "Notes")).toBe("Keep.");
+  });
+
+  it("ignores an archive heading inside an example", () => {
+    const source = "# Archive\n\n~~~\n## Archived Done Items\n~~~\n";
+    expect(extractSection(appendToArchive(source, ["done"]), "Archived Done Items")).toContain("done");
+  });
+
   it("replaces an existing section without touching later sections", () => {
     const markdown = "# T\n\n## Next Action\n\nOld.\n\n## Blockers\n\nNone.\n";
 

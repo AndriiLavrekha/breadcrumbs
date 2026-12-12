@@ -1,8 +1,9 @@
+import path from "node:path";
 import type { ProjectStatus, ProjectSummary, Sensitivity } from "./schema.js";
 
 type FrontmatterScalar = string | boolean | number;
 
-const SECTION_RE = /^##(?!#)\s+(?<title>.+?)\s*$/;
+const SECTION_RE = /^(?<marks>#{1,2})\s+(?<title>.+?)\s*$/;
 const FENCE_RE = /^\s*(?<fence>`{3,}|~{3,})(?<rest>.*)$/;
 
 function parseScalar(value: string): FrontmatterScalar {
@@ -53,7 +54,7 @@ export interface ScannedLine {
 
 // One pass with the fence rules every heading and task parser shares: a fence
 // line, and every line between fences, is never a heading or a task.
-export function scanLines(markdown: string): ScannedLine[] {
+function scanMarkdown(markdown: string) {
   const lines: ScannedLine[] = [];
   let offset = 0;
   let fenceMarker: string | undefined;
@@ -87,19 +88,31 @@ export function scanLines(markdown: string): ScannedLine[] {
     offset += line.length;
   }
 
-  return lines;
+  return { lines, openFence: fenceMarker !== undefined };
 }
 
-export function sectionMatches(markdown: string): Array<{ title: string; start: number; bodyStart: number }> {
-  const matches: Array<{ title: string; start: number; bodyStart: number }> = [];
+export function scanLines(markdown: string): ScannedLine[] {
+  return scanMarkdown(markdown).lines;
+}
+
+export function hasUnclosedFence(markdown: string): boolean {
+  return scanMarkdown(markdown).openFence;
+}
+
+export function sectionMatches(markdown: string) {
+  const matches: Array<{ title: string; start: number; bodyStart: number; end: number }> = [];
   for (const line of scanLines(markdown)) {
     if (line.inFence) continue;
     const sectionMatch = line.text.match(SECTION_RE);
     if (sectionMatch?.groups) {
+      const previous = matches.at(-1);
+      if (previous?.end === markdown.length) previous.end = line.offset;
+      if (sectionMatch.groups.marks === "#") continue;
       matches.push({
         title: sectionMatch.groups.title.trim(),
         start: line.offset,
-        bodyStart: line.offset + line.length
+        bodyStart: line.offset + line.length,
+        end: markdown.length
       });
     }
   }
@@ -125,25 +138,13 @@ function compactSection(value: string): string {
   return value.replace(/\r\n?/g, "\n").trim().replace(/\n{3,}/g, "\n\n");
 }
 
-export function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function listSections(markdown: string): string[] {
   return sectionMatches(markdown).map((match) => match.title);
 }
 
 export function extractSection(markdown: string, title: string): string {
-  const escapedTitle = escapeRegExp(title);
-  const matches = sectionMatches(markdown).filter((match) =>
-    new RegExp(`^${escapedTitle}$`).test(match.title)
-  );
-  if (matches.length === 0) return "";
-
-  const allMatches = sectionMatches(markdown);
-  const index = allMatches.findIndex((match) => match.start === matches[0].start);
-  const end = index + 1 < allMatches.length ? allMatches[index + 1].start : markdown.length;
-  return compactSection(markdown.slice(allMatches[index].bodyStart, end));
+  const match = sectionMatches(markdown).find((section) => section.title === title);
+  return match ? compactSection(markdown.slice(match.bodyStart, match.end)) : "";
 }
 
 function stringValue(value: FrontmatterScalar | undefined): string {
@@ -158,11 +159,11 @@ function booleanValue(value: FrontmatterScalar | undefined): boolean {
 // frontmatter `path` key is written once at init and never reconciled, so it
 // goes stale the moment the project is moved or cloned elsewhere, and a stale
 // value makes the MCP selector match the wrong project or none at all.
-// Discovery always finds Progress.md at <projectDir>/project-progress/, so the
-// directory is the path minus its last two segments.
+// Literal selectors also support Progress.md directly in a project folder.
 function projectDirectoryFrom(progressPath: string): string {
-  const segments = progressPath.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
-  return segments.length < 3 ? "" : segments.slice(0, -2).join("/");
+  if (!progressPath) return "";
+  const dir = path.win32.dirname(progressPath.replace(/\\/g, "/"));
+  return path.win32.basename(dir) === "project-progress" ? path.win32.dirname(dir) : dir;
 }
 
 const RUNTIME_PARTS = [

@@ -16,7 +16,7 @@ Breadcrumbs is an open-source plugin by [Andrii Lavrekha (@AndriiLavrekha)](http
 
 </div>
 
-> The npm package is **`@andriilavrekha/breadcrumbs`**. The unscoped package `breadcrumbs` belongs to an unrelated project.
+> The package name is **`@andriilavrekha/breadcrumbs`**. Use the GitHub install while the scoped npm release is unavailable. The unscoped package `breadcrumbs` belongs to an unrelated project.
 
 ---
 
@@ -79,14 +79,14 @@ What you get (restart the session to load it):
 | --- | --- |
 | **Skill** `breadcrumbs` | Guides the agent to maintain `project-progress/` during work |
 | **Command** `/breadcrumbs:init [name]` | Initializes tracking in the current repo |
-| **MCP server** `project-progress` | `list/refresh/read/update/mark` tools over a cross-project index |
+| **MCP server** `breadcrumbs` | Lists, refreshes, reads and updates projects, status and verification gates |
 | **`SessionStart` hook** | Injects the Resume Snapshot / Next Action as context |
 | **`PreToolUse` hook** | Blocks `git commit` on progress marked `commit_progress: false` or `sensitivity: sensitive` |
 | **`Stop` hook** | Reminds you to update progress (and flags secrets) when the tree changed but `Progress.md` didn't |
 
 To have the MCP index discover projects, set `PROJECT_PROGRESS_ROOTS` (semicolon-separated) in the environment Claude Code runs in. The plugin sets none, so by default `list_projects` only shows projects that were initialized, opened by exact path, or had a session started in them (the SessionStart hook adds them); `list_projects` and `refresh_projects` say so in a `hint` field, and `breadcrumbs doctor` has a `roots` check. Roots are read when the MCP server starts, so **restart the Claude Code session after changing them** (`refresh_projects` rescans the roots the running server already has).
 
-> Ships prebuilt `dist/`, so it runs straight from the cloned repo with no build step.
+> The plugin runs from the cloned repo. The committed `dist/` includes the MCP runtime and third-party notices. Run `npm ci` and `npm run build` when developing locally to regenerate them.
 
 ## Install As A Codex Plugin (recommended)
 
@@ -180,14 +180,11 @@ After install or update, restart Hermes so it reloads the managed skill and MCP 
 ## Initialize A Project
 
 ```bash
-# from npm
-npx --package=@andriilavrekha/breadcrumbs breadcrumbs init /path/to/repo --project "My Project"
-
 # from GitHub
 npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs init /path/to/repo --project "My Project"
 
 # or installed globally
-npm install -g @andriilavrekha/breadcrumbs
+npm install -g github:AndriiLavrekha/breadcrumbs
 breadcrumbs init /path/to/repo --project "My Project"
 ```
 
@@ -227,7 +224,7 @@ If it is `awesome-progress-tracker`, remove only that npm package before install
 
 ```bash
 npm uninstall -g awesome-progress-tracker
-npm install -g @andriilavrekha/breadcrumbs
+npm install -g github:AndriiLavrekha/breadcrumbs
 breadcrumbs help
 ```
 
@@ -288,8 +285,6 @@ It also repairs garbled characters in all five progress files and refuses files 
 ## MCP Server
 
 ```bash
-npx --package=@andriilavrekha/breadcrumbs breadcrumbs mcp
-# or from GitHub
 npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs mcp
 ```
 
@@ -315,12 +310,19 @@ MCP clients installed from npm/GitHub should use the package binary (`breadcrumb
 | Tool | What it does |
 | --- | --- |
 | `list_projects` | List compact summaries from the cached index; optional `status` filter. Returns `rootsConfigured` and a `hint` when roots are unset or indexed projects fall outside them |
-| `refresh_projects` | Rescan `PROJECT_PROGRESS_ROOTS` (as read at server start) and update the index; same `rootsConfigured` / `hint` fields |
+| `refresh_projects` | Rescan configured roots and update the index. Check `diagnostics` for skipped roots, unreadable directories and unreadable files. These can retain their last cached summaries. |
 | `read_project_progress` | Read one project's compact progress summary |
 | `update_project_progress` | Replace or append a named section in a project's `Progress.md` |
 | `mark_project_status` | Update frontmatter `status` and `last_milestone` |
+| `set_project_gates` | Set one or more of `implementation`, `tests`, `review` and `deploy` |
 
-The server maintains a lightweight global index (`~/.awesome-progress-tracker/projects.json` and `Projects.md`) as a fast "what projects exist?" view. `Progress.md` remains the source of truth; `refresh_projects`, `init`, `update_project_progress`, and `mark_project_status` all keep the index in sync.
+The server caches summaries in `~/.awesome-progress-tracker/projects.json`. A refresh also creates `Projects.md`. Subsequent index updates maintain both files. Use an absolute path or a path starting with `./` or `../` to select a project explicitly. `read_project_progress` reads the current file.
+
+If a write returns `updated: true` with `indexError`, the progress edit is already saved. Check the index directory and run `refresh_projects`. If the result includes `unarchivedItems`, the full Done submission remains in Progress.md. Fix the archive error and retry the same submission.
+
+`indexUpdatedAt` tracks individual cache changes. `lastFullScanAt` tracks the last complete discovery. A partial scan, changed roots or a full scan older than 24 hours sets `refreshRecommended`.
+
+If `compact --write` stops partway through, rerun it in the same project. A temporary `.breadcrumbs-compact.json` records hashes so the retry can skip completed moves. If manual edits prevent recovery, preserve a copy of the folder, reconcile the source files and Archive.md, then remove the receipt only after accounting for the moved items.
 
 ## Verification
 
@@ -353,7 +355,7 @@ npx --yes --package="./$PACKAGE_TGZ" breadcrumbs help
 Check in order:
 
 1. Plugin installed and enabled: `codex plugin list`.
-2. Hooks trusted: open `/hooks` in Codex and trust the `project-progress` hooks.
+2. Open `/hooks` in Codex and check that the `breadcrumbs` hooks are trusted.
 3. Restarted Codex/Claude Code (or new session) after install or update.
 4. Project is actually uninitialized: `project-progress/Progress.md` is missing.
 5. Project isn't opted out: `breadcrumbs state list`; reset with `state reset .`.
@@ -382,7 +384,7 @@ Each project owns its own progress files — global vaults, dashboards, and MCP 
 | `skills/breadcrumbs/SKILL.md` | Cross-tool skill instructions for maintaining progress |
 | `agent-instructions/` | Reusable AGENTS.md, Claude Code, and hook guidance snippets |
 | `src/hook/` | TypeScript progress validation and lifecycle hook checks (compiled to `dist/`) |
-| `hooks/` | PowerShell and POSIX wrappers that run the compiled hook on Node |
+| `hooks/` | Claude Code and Codex hook manifests that run the compiled adapter with Node |
 | `src/mcp/` | TypeScript MCP server over project-local progress files |
 | `.claude-plugin/`, `.mcp.json`, `hooks/hooks.json`, `commands/` | The Claude Code plugin |
 | `.codex-plugin/`, `.agents/plugins/marketplace.json`, `.mcp.codex.json`, `hooks/hooks-codex.json` | The Codex plugin (same skill and `dist/` adapter, Codex-specific config) |

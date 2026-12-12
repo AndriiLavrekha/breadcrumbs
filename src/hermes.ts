@@ -1,0 +1,344 @@
+import { spawn } from "node:child_process";
+import { pathExists } from "./fs-util.js";
+import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_SPEC, PACKAGE_VERSION } from "./package.js";
+import type { CommandRunner, CommandRunnerOptions, DoctorCheck, InstallOptions, StatusOptions, StatusResult, UninstallOptions } from "./cli.js";
+
+const HERMES_SKILL_NAME = "breadcrumbs";
+const HERMES_MCP_NAME = MCP_SERVER_NAME;
+
+export const defaultCommandRunner: CommandRunner = async (command, args, options = {}) => {
+  const child = spawn(command, args, {
+    stdio: "pipe",
+    windowsHide: true
+  });
+
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+  let timeoutId: NodeJS.Timeout | undefined;
+
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdoutChunks.push(chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrChunks.push(chunk);
+  });
+
+  if (options.stdin !== undefined) {
+    child.stdin.write(options.stdin);
+  }
+  child.stdin.end();
+
+  return await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    child.on("error", reject);
+
+    if (options.timeout !== undefined) {
+      timeoutId = setTimeout(() => {
+        child.kill();
+        reject(new Error(`Command timed out after ${options.timeout}ms: ${command}`));
+      }, options.timeout);
+    }
+
+    child.on("close", (code, signal) => {
+      if (timeoutId) clearTimeout(timeoutId);
+
+      const stdout = Buffer.concat(stdoutChunks).toString("utf-8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf-8");
+
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+
+      reject(
+        new Error(
+          signal
+            ? `Command failed with signal ${signal}: ${command}`
+            : `Command failed with exit code ${code ?? "unknown"}: ${command}\n${stderr || stdout}`.trimEnd()
+        )
+      );
+    });
+  });
+};
+
+function hermesSkillUrl(): string {
+  return `https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v${PACKAGE_VERSION}/skills/breadcrumbs/SKILL.md`;
+}
+
+function stripAnsi(value: string): string {
+  return value.replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
+}
+
+function parseHermesFirstColumnList(output: string): Set<string> {
+  const names = new Set<string>();
+  for (const line of stripAnsi(output).split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    if (/^[\u2500-\u257F\s]+$/u.test(trimmed)) continue;
+
+    const boxTableCells = [...trimmed.matchAll(/│([^│]*)/g)].map((match) => match[1].trim()).filter(Boolean);
+    const firstColumn = boxTableCells[0] ?? trimmed.match(/^(\S+)/)?.[1];
+    if (!firstColumn) continue;
+    if (firstColumn.toLowerCase() === "name") continue;
+    names.add(firstColumn);
+  }
+  return names;
+}
+
+function parseHermesSkillList(output: string): Set<string> {
+  return parseHermesFirstColumnList(output);
+}
+
+function parseHermesMcpServers(output: string): Map<string, { enabled: boolean }> {
+  const servers = new Map<string, { enabled: boolean }>();
+  for (const line of stripAnsi(output).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      // A blank line after the rows ends the table, so footer text is never read as a server.
+      if (servers.size > 0) break;
+      continue;
+    }
+    if (/^[\u2500-\u257F\s]+$/u.test(trimmed)) continue;
+
+    const boxTableCells = [...trimmed.matchAll(/│([^│]*)/g)].map((match) => match[1].trim()).filter(Boolean);
+    const firstColumn = boxTableCells[0] ?? trimmed.match(/^(\S+)/)?.[1];
+    if (!firstColumn) continue;
+    if (firstColumn.toLowerCase() === "name") {
+      servers.clear(); // anything above the header is a title, not a server
+      continue;
+    }
+    // shortcut: assumes status is the last column; revisit if Hermes reorders `mcp list` columns.
+    const statusTarget = boxTableCells.length > 1 ? boxTableCells[boxTableCells.length - 1] : trimmed;
+    servers.set(firstColumn, { enabled: !/\bdisabled\b/i.test(statusTarget) });
+  }
+  return servers;
+}
+
+function parseHermesMcpList(output: string): Set<string> {
+  return new Set(parseHermesMcpServers(output).keys());
+}
+
+function formatHermesCommand(args: string[]): string {
+  return ["hermes", ...args].join(" ");
+}
+
+function asErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function runHermesCommand(
+  commandRunner: CommandRunner,
+  args: string[],
+  options?: CommandRunnerOptions
+): Promise<{ stdout: string; stderr: string }> {
+  try {
+    return await commandRunner("hermes", args, options);
+  } catch (error) {
+    throw new Error(`Failed Hermes command: ${formatHermesCommand(args)}\n${asErrorMessage(error)}`);
+  }
+}
+
+async function removeAddedServer(commandRunner: CommandRunner, reason: string): Promise<never> {
+  try {
+    await runHermesCommand(commandRunner, ["mcp", "remove", HERMES_MCP_NAME], { stdin: "y\n" });
+  } catch (error) {
+    throw new Error(`${reason}\nCleanup failed: ${asErrorMessage(error)}`);
+  }
+  throw new Error(reason);
+}
+
+export async function installHermes(options: InstallOptions, roots: string): Promise<string[]> {
+  const writtenFiles: string[] = [];
+  const commandRunner = options.commandRunner ?? defaultCommandRunner;
+  const collisions: string[] = [];
+
+  if (!options.mcpOnly) {
+    const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
+    const skills = parseHermesSkillList(skillList.stdout);
+    if (skills.has(HERMES_SKILL_NAME)) collisions.push(`Hermes skill already exists: ${HERMES_SKILL_NAME}`);
+    if (skills.has("project-progress")) {
+      collisions.push("Legacy Hermes skill exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
+    }
+  }
+
+  const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
+  const servers = parseHermesMcpList(mcpList.stdout);
+  if (servers.has(HERMES_MCP_NAME)) {
+    collisions.push(`Hermes MCP server already exists: ${HERMES_MCP_NAME}`);
+  }
+  if (servers.has(LEGACY_MCP_SERVER_NAME)) {
+    collisions.push("Legacy Hermes MCP server exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
+  }
+
+  if (collisions.length > 0) {
+    throw new Error(collisions.join("\n"));
+  }
+
+  if (!options.mcpOnly) {
+    await runHermesCommand(commandRunner, ["skills", "install", hermesSkillUrl(), "--name", HERMES_SKILL_NAME, "--yes"]);
+    writtenFiles.push(`Hermes skill: ${HERMES_SKILL_NAME}`);
+  }
+
+  try {
+    await runHermesCommand(commandRunner, [
+      "mcp",
+      "add",
+      HERMES_MCP_NAME,
+      "--command",
+      "npx",
+      "--env",
+      `PROJECT_PROGRESS_ROOTS=${roots}`,
+      "npm_config_allow_git=all",
+      "--args",
+      "-y",
+      PACKAGE_SPEC,
+      "mcp"
+    ], { stdin: "y\n" });
+
+    const updatedMcpList = await runHermesCommand(commandRunner, ["mcp", "list"])
+      .catch((error) => removeAddedServer(commandRunner, asErrorMessage(error)));
+    const updatedServers = parseHermesMcpServers(updatedMcpList.stdout);
+    const addedServer = updatedServers.get(HERMES_MCP_NAME);
+    if (!addedServer) {
+      throw new Error(`Hermes MCP server was not present after add: ${HERMES_MCP_NAME}`);
+    }
+    if (!addedServer.enabled) {
+      await removeAddedServer(commandRunner, `Hermes MCP server was saved as disabled after add: ${HERMES_MCP_NAME}`);
+    }
+  } catch (error) {
+    if (!options.mcpOnly) {
+      try {
+        await runHermesCommand(commandRunner, ["skills", "uninstall", HERMES_SKILL_NAME], { stdin: "y\n" });
+      } catch (rollbackError) {
+        const message = asErrorMessage(error);
+        const rollbackMessage = asErrorMessage(rollbackError);
+        throw new Error(`${message}\nRollback failed: ${rollbackMessage}`);
+      }
+    }
+    throw error;
+  }
+
+  writtenFiles.push(`Hermes MCP server: ${HERMES_MCP_NAME}`);
+  return writtenFiles;
+}
+
+export async function uninstallHermes(options: UninstallOptions): Promise<string[]> {
+  const changedFiles: string[] = [];
+  const commandRunner = options.commandRunner ?? defaultCommandRunner;
+  const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
+  const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
+  const skills = parseHermesSkillList(skillList.stdout);
+  const servers = parseHermesMcpList(mcpList.stdout);
+
+  for (const name of [HERMES_MCP_NAME, LEGACY_MCP_SERVER_NAME]) {
+    if (!servers.has(name)) continue;
+    await runHermesCommand(commandRunner, ["mcp", "remove", name], { stdin: "y\n" });
+    changedFiles.push(`Hermes MCP server: ${name}`);
+  }
+
+  for (const name of [HERMES_SKILL_NAME, "project-progress"]) {
+    if (!skills.has(name)) continue;
+    await runHermesCommand(commandRunner, ["skills", "uninstall", name], { stdin: "y\n" });
+    changedFiles.push(`Hermes skill: ${name}`);
+  }
+  return changedFiles;
+}
+
+export async function hermesStatus(options: StatusOptions, projectProgress: string): Promise<StatusResult> {
+  const commandRunner = options.commandRunner ?? defaultCommandRunner;
+  const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
+  const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
+  const skills = parseHermesSkillList(skillList.stdout);
+  const servers = parseHermesMcpServers(mcpList.stdout);
+  const skillName = !skills.has(HERMES_SKILL_NAME) && skills.has("project-progress") ? "project-progress" : HERMES_SKILL_NAME;
+  const mcpName = !servers.has(HERMES_MCP_NAME) && servers.has(LEGACY_MCP_SERVER_NAME) ? LEGACY_MCP_SERVER_NAME : HERMES_MCP_NAME;
+  const serverState = servers.get(mcpName);
+  return {
+    agent: "hermes",
+    projectInitialized: await pathExists(projectProgress),
+    bootstrapInstalled: false,
+    mcpConfigured: Boolean(serverState?.enabled),
+    skillInstalled: skills.has(skillName),
+    files: {
+      skill: `Hermes skill: ${skillName}`,
+      mcpConfig: `Hermes MCP server: ${mcpName}`,
+      projectProgress
+    }
+  };
+}
+
+export async function hermesChecks(options: StatusOptions & { mcpOnly?: boolean }): Promise<DoctorCheck[]> {
+  const commandRunner = options.commandRunner ?? defaultCommandRunner;
+  let hermesAvailable = false;
+  let hermesMessage = "Hermes CLI is available";
+  try {
+    await runHermesCommand(commandRunner, ["--version"]);
+    hermesAvailable = true;
+  } catch (error) {
+    hermesMessage = asErrorMessage(error);
+  }
+
+  let skillInstalled = false;
+  let skillMessage = "Hermes skill is missing";
+  let mcpConfigured = false;
+  let mcpDisabled = false;
+  let mcpMessage = "Hermes MCP server is missing";
+  let mcpName = HERMES_MCP_NAME;
+
+  if (hermesAvailable && !options.mcpOnly) {
+    try {
+      const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
+      const skills = parseHermesSkillList(skillList.stdout);
+      skillInstalled = skills.has(HERMES_SKILL_NAME) || skills.has("project-progress");
+      skillMessage = skillInstalled ? "Hermes skill is installed" : "Hermes skill is missing";
+    } catch (error) {
+      skillMessage = asErrorMessage(error);
+    }
+  }
+
+  if (hermesAvailable) {
+    try {
+      const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
+      const servers = parseHermesMcpServers(mcpList.stdout);
+      if (!servers.has(mcpName) && servers.has(LEGACY_MCP_SERVER_NAME)) mcpName = LEGACY_MCP_SERVER_NAME;
+      const serverState = servers.get(mcpName);
+      mcpDisabled = Boolean(serverState && !serverState.enabled);
+      mcpConfigured = Boolean(serverState?.enabled);
+      mcpMessage = mcpConfigured
+        ? "Hermes MCP server is installed"
+        : mcpDisabled
+          ? "Hermes MCP server is disabled"
+          : "Hermes MCP server is missing";
+    } catch (error) {
+      mcpMessage = asErrorMessage(error);
+    }
+  } else {
+    skillMessage = hermesMessage;
+    mcpMessage = hermesMessage;
+  }
+
+  let mcpConnectionOk = false;
+  let mcpConnectionMessage = mcpConfigured
+    ? "Hermes MCP connection has not been tested yet"
+    : mcpDisabled
+      ? "Hermes MCP server is disabled"
+      : "Hermes MCP server is not configured";
+
+  if (!hermesAvailable) {
+    mcpConnectionMessage = hermesMessage;
+  } else if (mcpConfigured) {
+    try {
+      await runHermesCommand(commandRunner, ["mcp", "test", mcpName]);
+      mcpConnectionOk = true;
+      mcpConnectionMessage = "Hermes MCP connection test passed";
+    } catch (error) {
+      mcpConnectionMessage = asErrorMessage(error);
+    }
+  }
+
+  return [
+    { name: "hermes", ok: hermesAvailable, message: hermesMessage },
+    ...(options.mcpOnly ? [] : [{ name: "skill", ok: skillInstalled, message: skillMessage }]),
+    { name: "mcp", ok: mcpConfigured, message: mcpMessage },
+    { name: "mcp-connection", ok: mcpConnectionOk, message: mcpConnectionMessage }
+  ];
+}

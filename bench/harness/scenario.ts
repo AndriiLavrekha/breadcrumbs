@@ -45,6 +45,9 @@ export function parseExpectations(raw: string): Expectations {
     throw new Error("expected.json could not be parsed as JSON");
   }
 
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("expected.json must contain an object");
+  }
   const record = parsed as Record<string, unknown>;
   const correctNextAction = stringList(record.correctNextAction, "correctNextAction");
   if (correctNextAction.length === 0) {

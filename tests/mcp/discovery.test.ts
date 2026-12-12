@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import path from "node:path";
 import { DEFAULT_DISCOVERY_EXCLUDES, discoverProjects, discoverProjectsWithDiagnostics } from "../../src/mcp/discovery.js";
 
 describe("discoverProjects", () => {
@@ -11,6 +12,7 @@ describe("discoverProjects", () => {
     const valid = projects.find((project) => project.project === "Valid Fixture");
 
     expect(valid).toBeDefined();
+    expect(path.isAbsolute(valid!.progressPath)).toBe(true);
     expect(valid?.progressPath).toContain("tests");
     expect(valid?.progressPath).toContain("Progress.md");
   });

@@ -9,7 +9,7 @@ Run this guide for every release candidate, once per provider: **Claude Code**, 
 | Surface | Claude Code | Codex CLI | Antigravity (`agy`) | Hermes Agent |
 | --- | --- | --- | --- | --- |
 | Skill `breadcrumbs` | plugin | plugin | `SKILL.md` copied in | managed by `install -g hermes` |
-| MCP server (6 tools) | plugin `.mcp.json` | plugin `.mcp.json` | `mcp_config.json` | managed by `install -g hermes` |
+| MCP server (6 tools) | plugin `.mcp.json` | plugin `.mcp.codex.json` | `mcp_config.json` | managed by `install -g hermes` |
 | `SessionStart` / `UserPromptSubmit` hooks | yes | yes, after trust | no | no |
 | `PreToolUse` commit guard and edit reminder | yes | yes, after trust | no | no |
 | `Stop` reminder | blocks once, then advisory | advisory only (`stop-soft`) | no | no |
@@ -74,7 +74,7 @@ Install the release candidate, not the published version. After installing, rest
      cp skills/breadcrumbs/SKILL.md "$BC_TEST/tracked/.agents/skills/breadcrumbs/"
      ```
      Repeat for `fresh` and `private`. For a global install, copy it to `~/.gemini/antigravity-cli/skills/breadcrumbs/` instead.
-  2. Add the server to `~/.gemini/config/mcp_config.json`, or to a workspace `.agents/mcp_config.json`:
+  2. In a disposable profile, add the server to `~/.gemini/config/mcp_config.json`. Check `agy mcp list` for the enabled entry. Version 1.5.29 on Windows did not list a workspace-only `.agents/mcp_config.json` in this check.
      ```json
      {
        "mcpServers": {
@@ -175,7 +175,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 **H6. A read-only session leaves no trace.**
 - Note the frontmatter `handoff:` and `session_id:`. Ask a question about the code and make no changes. End the session.
 - Pass: no reminder appears.
-- Pass: `handoff:` is back to its value from before the session. So is `session_id:`, if it had one; a project with no previous `session_id` keeps the current one. During the session, `handoff` reads `interrupted`.
+- During the session, `handoff` reads `interrupted`. After a read-only turn, check that `handoff` and `session_id` return to their previous values. If the project had no session ID, the restored `session_id` should be empty.
 - Repeat, but have the agent run `git switch -c probe && git switch -`. The pass conditions are the same, because switching branches is not work.
 
 **H7. Leftover edits are not this session's work.**

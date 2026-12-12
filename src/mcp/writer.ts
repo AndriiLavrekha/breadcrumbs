@@ -1,7 +1,11 @@
 export const MAX_LAST_MILESTONE_LENGTH = 240;
 export const MAX_SECTION_CONTENT_LENGTH = 4000;
 export const FOLD_THRESHOLD = 2800;
-const ARCHIVE_HEADING = "## Archived Done Items";
+const ARCHIVE_TITLE = "Archived Done Items";
+
+export function lineEnding(markdown: string): string {
+  return markdown.match(/\r?\n/)?.[0] ?? "\n";
+}
 
 // Thrown when the file changed between the caller's read and its write.
 // Typed rather than a bare Error so callers can distinguish a lost race from a
@@ -45,28 +49,14 @@ export function validateSectionContent(content: string): string | undefined {
   if (content.length > MAX_SECTION_CONTENT_LENGTH) {
     return `section content cannot exceed ${MAX_SECTION_CONTENT_LENGTH} characters`;
   }
-  if (/^---\s*$/m.test(content)) return "section content cannot contain frontmatter delimiters";
-  if (/^#{1,6}\s/m.test(content)) return "section content cannot contain Markdown headings";
+  if (/^\s*---\s*$/m.test(content)) return "section content cannot contain frontmatter delimiters";
+  if (/^\s*#{1,6}\s/m.test(content)) return "section content cannot contain Markdown headings";
+  if (hasUnclosedFence(content)) return "section content cannot contain an unclosed code fence";
   return undefined;
 }
 
 export function replaceSection(markdown: string, title: string, content: string): string {
-  const contentError = validateSectionContent(content);
-  if (contentError) {
-    throw new Error(contentError);
-  }
-
-  const matches = sectionMatches(markdown);
-  const index = matches.findIndex((match) => match.title === title);
-  const normalizedContent = content.trim();
-
-  if (index === -1) {
-    return `${markdown.trimEnd()}\n\n## ${title}\n\n${normalizedContent}\n`;
-  }
-
-  const section = matches[index];
-  const end = index + 1 < matches.length ? matches[index + 1].start : markdown.length;
-  return `${markdown.slice(0, section.bodyStart)}\n${normalizedContent}\n\n${markdown.slice(end).replace(/^\s+/, "")}`;
+  return replaceSectionWithOperation(markdown, title, content).markdown;
 }
 
 export function replaceSectionWithOperation(
@@ -74,14 +64,34 @@ export function replaceSectionWithOperation(
   title: string,
   content: string
 ): { markdown: string; operation: "created" | "replaced" } {
-  const operation = sectionMatches(markdown).some((match) => match.title === title) ? "replaced" : "created";
-  return { markdown: replaceSection(markdown, title, content), operation };
+  const contentError = validateSectionContent(content);
+  if (contentError) {
+    throw new Error(contentError);
+  }
+
+  if (hasUnclosedFence(markdown)) throw new Error("Close the unclosed code fence in Progress.md before updating sections.");
+  const section = sectionMatches(markdown).find((match) => match.title === title);
+  const eol = lineEnding(markdown);
+  const normalizedContent = content.trim().replace(/\r?\n/g, eol);
+  if (!section) {
+    return {
+      markdown: [markdown.trimEnd(), "", `## ${title}`, "", normalizedContent, ""].join(eol),
+      operation: "created"
+    };
+  }
+  return {
+    markdown: [markdown.slice(0, section.bodyStart), normalizedContent, "", markdown.slice(section.end)].join(eol),
+    operation: "replaced"
+  };
 }
 
 export function foldDoneSection(content: string): { kept: string; archived: string[] } {
-  if (content.length <= FOLD_THRESHOLD) return { kept: content, archived: [] };
+  // A line-based fold must not split a fence and hide later sections.
+  if (content.length <= FOLD_THRESHOLD || scanLines(content).some((line) => line.inFence)) {
+    return { kept: content, archived: [] };
+  }
 
-  const lines = content.split("\n");
+  const lines = content.split(/\r?\n/);
   const keptLines: string[] = [];
   let length = 0;
 
@@ -100,39 +110,13 @@ export function foldDoneSection(content: string): { kept: string; archived: stri
 export function appendToArchive(archiveMarkdown: string, items: string[]): string {
   if (items.length === 0) return archiveMarkdown;
 
-  const dateHeading = `### ${new Date().toISOString().slice(0, 10)}`;
-  const entry = `${dateHeading}\n\n${items.join("\n")}\n`;
-
-  if (archiveMarkdown.includes(ARCHIVE_HEADING)) {
-    return `${archiveMarkdown.trimEnd()}\n\n${entry}`;
-  }
-  return `${archiveMarkdown.trimEnd()}\n\n${ARCHIVE_HEADING}\n\n${entry}`;
-}
-
-// Serializes writes to one path within this process. The hash compare and the
-// rename are separated by awaits, so two concurrent callers holding the same
-// expected hash would both pass the compare and the second would silently
-// clobber the first — the exact overwrite the guard exists to prevent. Queuing
-// makes read-compare-rename atomic per path, so the loser re-reads the winner's
-// content and raises ProgressConflictError.
-//
-// This is a queue, not a lease: it has no TTL, no renewal, and no steal path,
-// and it cannot outlive the process that holds it. Writers in other processes
-// are still ordered only by the compare, which narrows their race to the
-// rename itself rather than closing it.
-const writeQueues = new Map<string, Promise<void>>();
-
-function enqueueWrite(key: string, task: () => Promise<void>): Promise<void> {
-  const previous = writeQueues.get(key) ?? Promise.resolve();
-  const run = previous.then(task, task);
-  // Keep the chain alive on rejection so a failed write does not poison the
-  // queue, and drop the entry once this write is the last one on it.
-  const settled = run.catch(() => undefined);
-  writeQueues.set(key, settled);
-  void settled.then(() => {
-    if (writeQueues.get(key) === settled) writeQueues.delete(key);
-  });
-  return run;
+  if (hasUnclosedFence(archiveMarkdown)) throw new Error("Close the unclosed code fence in Archive.md before archiving.");
+  const section = sectionMatches(archiveMarkdown).find((match) => match.title === ARCHIVE_TITLE);
+  const eol = lineEnding(archiveMarkdown);
+  const before = section ? archiveMarkdown.slice(0, section.end) : `${archiveMarkdown.trimEnd()}${eol}${eol}## ${ARCHIVE_TITLE}`;
+  const after = section ? archiveMarkdown.slice(section.end) : "";
+  const entry = items.join("\n").replace(/\r?\n/g, eol);
+  return [before.trimEnd(), "", `### ${todayIso()}`, "", entry, after ? eol + after : ""].join(eol);
 }
 
 export async function writeFileAtomic(
@@ -140,23 +124,14 @@ export async function writeFileAtomic(
   content: string,
   expectedHash: string
 ): Promise<void> {
-  return enqueueWrite(path.resolve(filePath), async () => {
+  return enqueueWrite(filePath, async () => {
     // Content hashing has no resolution window. mtime is whole-second on some
     // network and FAT mounts, so two writes inside one tick compared equal and
     // the second silently won.
-    const current = await fs.readFile(filePath, "utf-8");
+    const current = await readUtf8(filePath);
     if (sha256(current) !== expectedHash) throw new ProgressConflictError(filePath);
 
-    const tempPath = path.join(
-      path.dirname(filePath),
-      `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`
-    );
-    try {
-      await fs.writeFile(tempPath, content, "utf-8");
-      await fs.rename(tempPath, filePath);
-    } finally {
-      await fs.rm(tempPath, { force: true }).catch(() => undefined);
-    }
+    await writeTextAtomic(filePath, content);
   });
 }
 
@@ -167,61 +142,45 @@ export async function updateArchiveFile(progressDir: string, transform: (current
   const archivePath = path.join(progressDir, "Archive.md");
   let current: string;
   try {
-    const bytes = await fs.readFile(archivePath);
-    try {
-      // Strict decode: a lossy one turns a Latin-1 byte into U+FFFD and the write below would persist it. ignoreBOM keeps a BOM, so the hash matches writeFileAtomic's utf-8 read.
-      current = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      throw new Error("Archive.md is not valid UTF-8; convert it to UTF-8 first.");
-    }
+    current = await readUtf8(archivePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     try {
-      await fs.writeFile(archivePath, transform("# Archive\n"), { encoding: "utf-8", flag: "wx" });
+      await writeTextAtomic(archivePath, transform("# Archive\n"), true);
     } catch (createError) {
       if ((createError as NodeJS.ErrnoException).code === "EEXIST") throw new ProgressConflictError(archivePath);
       throw createError;
     }
     return;
   }
-  await writeFileAtomic(archivePath, transform(current), sha256(current));
+  const updated = transform(current);
+  if (updated !== current) await writeFileAtomic(archivePath, updated, sha256(current));
 }
 
 export function replaceFrontmatterValue(markdown: string, key: string, value: string): string {
   const lines = splitLinesWithEndings(markdown);
-  const hasFrontmatter = lines[0]?.trim() === "---";
-  const replacement = `${key}: ${value}`;
+  const eol = lineEnding(markdown);
+  const replacement = `${key}: ${value}${eol}`;
 
-  if (!hasFrontmatter) {
-    return `---\n${replacement}\n---\n\n${markdown}`;
+  if (lines[0]?.trim() !== "---") {
+    return ["---", replacement + "---", "", markdown].join(eol);
   }
 
-  let frontmatterEnd = -1;
-  let offset = lines[0].length;
+  // Match parseFrontmatter's trimmed keys and last-value-wins rule.
+  let target = -1;
   for (let index = 1; index < lines.length; index += 1) {
     if (lines[index].trim() === "---") {
-      frontmatterEnd = offset;
-      break;
+      if (target === -1) lines.splice(1, 0, replacement);
+      else lines[target] = replacement;
+      return lines.join("");
     }
-    offset += lines[index].length;
+    const separator = lines[index].indexOf(":");
+    if (separator !== -1 && lines[index].slice(0, separator).trim() === key) target = index;
   }
-
-  if (frontmatterEnd === -1) {
-    return `---\n${replacement}\n---\n\n${markdown}`;
-  }
-
-  const frontmatter = markdown.slice(0, frontmatterEnd);
-  const body = markdown.slice(frontmatterEnd);
-  const keyPattern = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:.*$`, "m");
-
-  if (keyPattern.test(frontmatter)) {
-    return `${frontmatter.replace(keyPattern, () => replacement)}${body}`;
-  }
-
-  return `${lines[0]}${replacement}\n${markdown.slice(lines[0].length)}`;
+  throw new Error("Close the frontmatter block with --- before updating it.");
 }
-import { promises as fs } from "node:fs";
 import path from "node:path";
+import { enqueueWrite, readUtf8, writeTextAtomic } from "../fs-util.js";
 import { sha256 } from "../hash.js";
 import { ALLOWED_PROGRESS_SECTIONS } from "../hook/schema.js";
-import { sectionMatches, splitLinesWithEndings } from "./markdown.js";
+import { hasUnclosedFence, scanLines, sectionMatches, splitLinesWithEndings } from "./markdown.js";

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathExists } from "../fs-util.js";
+import { pathExists, readUtf8 } from "../fs-util.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bodyHash, sha256 } from "../hash.js";
 import { readProjectIndex, upsertIndexedProject } from "../mcp/index.js";
@@ -168,19 +168,24 @@ async function bestEffortReadProjectState(cwd) {
         return "unknown";
     }
 }
-async function bestEffortMarkHandoff(progressPath, handoff, sessionId) {
+async function readForHandoff(progressPath) {
+    const markdown = await readUtf8(progressPath);
+    // Creating frontmatter adds a blank line to the body and would satisfy freshness on its own.
+    if (markdown.split("\n", 1)[0].trim() !== "---")
+        throw new Error("Missing progress frontmatter.");
+    return markdown;
+}
+async function bestEffortMarkHandoff(progressPath, sessionId) {
+    if (!sessionId)
+        return;
     try {
-        const markdown = await fs.readFile(progressPath, "utf-8");
-        const expectedHash = sha256(markdown);
-        let updated = replaceFrontmatterValue(markdown, "handoff", handoff);
-        if (sessionId)
-            updated = replaceFrontmatterValue(updated, "session_id", sessionId);
-        await writeFileAtomic(progressPath, updated, expectedHash);
-        return true;
+        const markdown = await readForHandoff(progressPath);
+        let updated = replaceFrontmatterValue(markdown, "handoff", "interrupted");
+        updated = replaceFrontmatterValue(updated, "session_id", sessionId);
+        await writeFileAtomic(progressPath, updated, sha256(markdown));
     }
     catch {
         // Best effort only: a handoff write must never fail a session.
-        return false;
     }
 }
 export function normalizeProviderSlug(value) {
@@ -194,12 +199,13 @@ export function providerFromArgv(argv) {
         return undefined;
     return normalizeProviderSlug(argv[index + 1]);
 }
-async function bestEffortRecordSessionEnd(cwd, progressPath, now = new Date(), provider) {
+async function bestEffortRecordSessionEnd(cwd, progressPath, sessionId, provider) {
     try {
-        const markdown = await fs.readFile(progressPath, "utf-8");
+        const markdown = await readForHandoff(progressPath);
         const expectedHash = sha256(markdown);
         let updated = replaceFrontmatterValue(markdown, "handoff", "clean");
-        const fields = readCheckpoint(cwd, now);
+        updated = replaceFrontmatterValue(updated, "session_id", sessionId);
+        const fields = readCheckpoint(cwd, new Date());
         if (fields) {
             updated = replaceFrontmatterValue(updated, "base_commit", fields.base_commit);
             updated = replaceFrontmatterValue(updated, "base_branch", fields.base_branch);
@@ -327,7 +333,7 @@ export async function handleSessionStart(event) {
     if (gates)
         lines.push(`\n${gates}`);
     if (fresh)
-        await bestEffortMarkHandoff(progressPath, "interrupted", event.session_id);
+        await bestEffortMarkHandoff(progressPath, event.session_id);
     return {
         code: 0,
         stdout: emitJson({
@@ -450,15 +456,12 @@ async function bestEffortRestoreHandoff(progressPath, state, sessionId) {
     if (!sessionId || !state.handoffAtStart)
         return;
     try {
-        const markdown = await fs.readFile(progressPath, "utf-8");
+        const markdown = await readForHandoff(progressPath);
         const frontmatter = parseFrontmatter(markdown);
         if (frontmatter.handoff !== "interrupted" || String(frontmatter.session_id) !== sessionId)
             return;
-        if (state.handoffAtStart === "interrupted")
-            return;
         let restored = replaceFrontmatterValue(markdown, "handoff", state.handoffAtStart);
-        if (state.sessionIdAtStart)
-            restored = replaceFrontmatterValue(restored, "session_id", state.sessionIdAtStart);
+        restored = replaceFrontmatterValue(restored, "session_id", state.sessionIdAtStart ?? "");
         await writeFileAtomic(progressPath, restored, sha256(markdown));
     }
     catch {
@@ -507,14 +510,14 @@ export async function handleStop(event, options = {}) {
     }
     if (stale) {
         // An earlier read-only turn of this session may have restored the handoff; work happened since.
-        await bestEffortMarkHandoff(progressPath, "interrupted", event.session_id);
+        await bestEffortMarkHandoff(progressPath, event.session_id);
         warnings.push("project-progress/Progress.md was not updated this session. If you did meaningful work, " +
             "update Resume Snapshot, Next Action, and Blockers before finishing.");
     }
-    if (!stale) {
+    if (!stale && event.session_id) {
         // Only stamp when the agent actually updated Progress.md this session.
         // Stamping an unchanged file would assert a verification that never happened.
-        const recorded = await bestEffortRecordSessionEnd(cwd, progressPath, new Date(), options.provider);
+        const recorded = await bestEffortRecordSessionEnd(cwd, progressPath, event.session_id, options.provider);
         if (!recorded) {
             warnings.push("Checkpoint and handoff were not recorded; drift detection may be unavailable next session.");
         }
@@ -548,12 +551,10 @@ export async function handleStop(event, options = {}) {
     if (warnings.length === 0)
         return { code: 0 };
     const message = `[project-progress] ${warnings.join(" ")}`;
-    if (stale && allowBlock) {
+    if (stale && allowBlock && event.session_id) {
         const state = await readSessionState(event.session_id);
         if (!state.stopBlocked) {
-            if (event.session_id) {
-                await writeSessionState(event.session_id, { ...state, stopBlocked: true });
-            }
+            await writeSessionState(event.session_id, { ...state, stopBlocked: true });
             // Exit code 2 blocks Claude Code's Stop event and feeds stderr back so
             // the agent keeps working instead of ending its turn. Capped to once
             // per session (via stopBlocked) so a session that truly can't update

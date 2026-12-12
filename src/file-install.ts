@@ -1,0 +1,270 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { enqueueWrite, pathExists, readUtf8, writeTextAtomic } from "./fs-util.js";
+import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_ROOT, PACKAGE_SPEC } from "./package.js";
+import type { AgentTarget, InstallOptions, StatusOptions, StatusResult } from "./cli.js";
+
+const BOOTSTRAP_START = "<!-- breadcrumbs:start -->";
+const BOOTSTRAP_END = "<!-- breadcrumbs:end -->";
+const CODEX_MCP_START = "# breadcrumbs:mcp:start";
+const CODEX_MCP_END = "# breadcrumbs:mcp:end";
+const LEGACY_MARKERS: Record<string, readonly [string, string]> = {
+  [BOOTSTRAP_START]: ["<!-- awesome-progress-tracker:start -->", "<!-- awesome-progress-tracker:end -->"],
+  [CODEX_MCP_START]: ["# awesome-progress-tracker:mcp:start", "# awesome-progress-tracker:mcp:end"]
+};
+
+function bootstrapBlock(agent: AgentTarget): string {
+  const agentName = agent === "codex" ? "Codex" : "Claude Code";
+  return `${BOOTSTRAP_START}
+## Breadcrumbs
+
+For multi-step work in ${agentName}, use project-local progress files from Breadcrumbs.
+
+At kickoff for any feature, investigation, refactor, debugging session, deployment, or release work:
+
+1. Check whether \`project-progress/Progress.md\` exists in the current project.
+2. If it exists, read the frontmatter and \`Resume Snapshot\` first, then load only the smallest extra sections needed.
+3. If it does not exist, ask the user before initializing:
+   "This project is not initialized with Breadcrumbs. Do you want me to create \`project-progress/\` here?"
+4. Only initialize after the user says yes. Use:
+   \`npx --package=${PACKAGE_SPEC} breadcrumbs init . --project "<project name>"\`
+5. If the user says no, record a per-project opt-out outside the repo with:
+   \`npx --package=${PACKAGE_SPEC} breadcrumbs state set . --state opted-out\`
+   Then continue without creating progress files and do not ask again unless the user brings it up.
+
+Never create or overwrite \`project-progress/\` silently. Keep progress updates compact and avoid secrets.
+
+If the user asks you to test Breadcrumbs itself, follow the self-test report format from the package documentation and clearly mark each scenario PASS, FAIL, PARTIAL, or NOT TESTED.
+${BOOTSTRAP_END}`;
+}
+
+function mcpServerConfig(roots: string) {
+  return {
+    type: "stdio",
+    command: "npx",
+    args: ["-y", PACKAGE_SPEC, "mcp"],
+    env: {
+      PROJECT_PROGRESS_ROOTS: roots,
+      npm_config_allow_git: "all"
+    }
+  };
+}
+
+function codexMcpBlock(roots: string): string {
+  return `${CODEX_MCP_START}
+[mcp_servers.${MCP_SERVER_NAME}]
+command = "npx"
+args = ["-y", "${PACKAGE_SPEC}", "mcp"]
+startup_timeout_sec = 20
+
+[mcp_servers.${MCP_SERVER_NAME}.env]
+PROJECT_PROGRESS_ROOTS = ${JSON.stringify(roots)}
+npm_config_allow_git = "all"
+${CODEX_MCP_END}`;
+}
+
+function modified(file: string): never {
+  throw new Error(`${file}: modified or conflicting Breadcrumbs configuration. Back up your changes and reconcile the managed content before retrying.`);
+}
+
+function editBlock(file: string, raw: string, start: string, end: string, generated: string, remove: boolean): string {
+  const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
+  const block = generated.replace(/\n/g, eol);
+  let result = raw;
+  for (const [open, close] of [[start, end], LEGACY_MARKERS[start]]) {
+    const first = result.indexOf(open);
+    const last = result.indexOf(close);
+    if (first < 0 && last < 0) continue;
+    if (first < 0 || last < first || result.lastIndexOf(open) !== first || result.lastIndexOf(close) !== last) modified(file);
+    const before = result.slice(0, first);
+    const after = result.slice(last + close.length);
+    if ((before && !before.endsWith("\n")) || (after && !/^\r?\n/.test(after))) modified(file);
+    if (open === start) {
+      const current = result.slice(first, last + close.length).replace(/\r\n/g, "\n");
+      if (start === CODEX_MCP_START) {
+        const roots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
+        if (!roots || current !== codexMcpBlock(JSON.parse(roots))) modified(file);
+      } else if (current !== generated) modified(file);
+      if (!remove) return before + block + after;
+    }
+    result = before.replace(/(\r?\n)\r?\n$/, "$1") + after.replace(/^\r?\n/, "");
+  }
+  if (remove) return result;
+  if (start === CODEX_MCP_START && /^\s*\[\s*mcp_servers\s*\.\s*["']?breadcrumbs["']?\s*[.\]]/m.test(result)) modified(file);
+  const separator = !result ? "" : result.endsWith("\n") ? eol : eol + eol;
+  return result + separator + block + eol;
+}
+
+function jsonObject(file: string, text: string): Record<string, unknown> {
+  const parsed: unknown = text.trim() ? JSON.parse(text.replace(/^\uFEFF/, "")) : {};
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must contain a JSON object`);
+  return parsed as Record<string, unknown>;
+}
+
+function editServers(file: string, raw: string, roots: string, remove: boolean, legacyBootstrap: boolean): string {
+  const config = jsonObject(file, raw);
+  const servers = config.mcpServers === undefined ? {} : config.mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw new Error(`${file}: mcpServers must be a JSON object`);
+  const entries = servers as Record<string, unknown>;
+  if (LEGACY_MCP_SERVER_NAME in entries && !legacyBootstrap) {
+    const legacy = entries[LEGACY_MCP_SERVER_NAME] as ReturnType<typeof mcpServerConfig>;
+    if (legacy?.command !== "npx" || !Array.isArray(legacy.args) ||
+        !legacy.args.some((arg) => /^github:AndriiLavrekha\/(awesome-progress-tracker|breadcrumbs)$/.test(arg))) modified(file);
+  }
+  if (MCP_SERVER_NAME in entries) {
+    const current = entries[MCP_SERVER_NAME] as ReturnType<typeof mcpServerConfig>;
+    const previousRoots = current?.env?.PROJECT_PROGRESS_ROOTS;
+    if (typeof previousRoots !== "string" || !isDeepStrictEqual(current, mcpServerConfig(previousRoots))) modified(file);
+  } else if (remove && !(LEGACY_MCP_SERVER_NAME in entries)) return raw;
+  if (remove) delete entries[MCP_SERVER_NAME];
+  else entries[MCP_SERVER_NAME] = mcpServerConfig(roots);
+  delete entries[LEGACY_MCP_SERVER_NAME];
+  config.mcpServers = entries;
+  return JSON.stringify(config, null, 2) + "\n";
+}
+
+async function snapshot(file: string): Promise<string | undefined> {
+  try {
+    if (!(await fs.lstat(file)).isFile()) throw new Error(`${file}: expected a regular file`);
+    return await readUtf8(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+interface Edit {
+  file: string;
+  before?: string;
+  after?: string;
+}
+
+async function applyEdit(file: string, before?: string, after?: string): Promise<void> {
+  if (await snapshot(file) !== before) throw new Error(`${file} changed on disk`);
+  if (after === undefined) await fs.unlink(file);
+  else {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await writeTextAtomic(file, after, before === undefined);
+  }
+}
+
+async function applyPlan(edits: Edit[]): Promise<void> {
+  const completed: Edit[] = [];
+  try {
+    for (const edit of edits) {
+      if (edit.before === edit.after) continue;
+      await applyEdit(edit.file, edit.before, edit.after);
+      completed.push(edit);
+    }
+  } catch (error) {
+    const failures: string[] = [];
+    for (const { file, before, after } of completed.reverse()) {
+      try {
+        await applyEdit(file, after, before);
+      } catch (rollback) {
+        failures.push(`${file}: ${String(rollback)}`);
+      }
+    }
+    if (failures.length) throw new Error(`${String(error)}\nRollback failed: ${failures.join("\n")}`);
+    throw error;
+  }
+}
+
+function providerFiles(agent: AgentTarget, homeDir: string, options: StatusOptions) {
+  const profile = path.join(homeDir, "." + agent);
+  const project = options.scope === "project";
+  return {
+    bootstrap: path.join(profile, agent === "codex" ? "AGENTS.md" : "CLAUDE.md"),
+    mcpConfig: project ? path.join(options.cwd ?? process.cwd(), ".mcp.json")
+      : agent === "codex" ? path.join(profile, "config.toml") : path.join(homeDir, ".claude.json"),
+    skill: path.join(profile, "skills", "breadcrumbs", "SKILL.md"),
+    legacySkill: path.join(profile, "skills", "awesome-progress-tracker", "SKILL.md")
+  };
+}
+
+// Read and validate all targets before changing any of them. The MCP config is common to full and MCP-only installs.
+export async function changeManagedFiles(
+  agent: AgentTarget, homeDir: string, options: InstallOptions, roots: string, remove: boolean
+): Promise<string[]> {
+  const { bootstrap, mcpConfig, skill, legacySkill } = providerFiles(agent, homeDir, options);
+  return enqueueWrite(mcpConfig, async () => {
+    const edits: Edit[] = [];
+    let legacyBootstrap = false;
+    if (!options.mcpOnly && options.scope !== "project") {
+      const before = await snapshot(bootstrap);
+      legacyBootstrap = !!before?.includes(LEGACY_MARKERS[BOOTSTRAP_START][0]);
+      if (!remove || before !== undefined) {
+        const after = editBlock(bootstrap, before ?? "", BOOTSTRAP_START, BOOTSTRAP_END, bootstrapBlock(agent), remove);
+        edits.push({ file: bootstrap, before, after });
+      }
+      if (agent === "codex") {
+        const current = await snapshot(skill);
+        const installed = await readUtf8(path.join(PACKAGE_ROOT, "skills", "breadcrumbs", "SKILL.md"));
+        if (current !== undefined && current.replace(/\r\n/g, "\n") !== installed.replace(/\r\n/g, "\n")) modified(skill);
+        edits.push({ file: skill, before: current, after: remove ? undefined : installed });
+        const legacy = await snapshot(legacySkill);
+        if (legacy !== undefined) {
+          if (!/^name: (?:project-progress|awesome-progress-tracker)\s*$/m.test(legacy)) modified(legacySkill);
+          edits.push({ file: legacySkill, before: legacy });
+        }
+      }
+    }
+    const before = await snapshot(mcpConfig);
+    if (!remove || before !== undefined) {
+      const after = agent === "codex" && options.scope !== "project"
+        ? editBlock(mcpConfig, before ?? "", CODEX_MCP_START, CODEX_MCP_END, codexMcpBlock(roots), remove)
+        : editServers(mcpConfig, before ?? "", roots, remove, legacyBootstrap);
+      edits.push({ file: mcpConfig, before, after });
+    }
+    await applyPlan(edits);
+    return edits.filter((edit) => remove ? edit.before !== edit.after : edit.after !== undefined).map((edit) => edit.file);
+  });
+}
+
+async function fileContains(filePath: string, value: string): Promise<boolean> {
+  if (!(await pathExists(filePath))) return false;
+  const content = await fs.readFile(filePath, "utf-8");
+  const legacy = LEGACY_MARKERS[value];
+  return content.includes(value) || Boolean(legacy && content.includes(legacy[0]));
+}
+
+// Claude Code records plugins in installed_plugins.json; a breadcrumbs entry with a present install path counts.
+async function claudePluginInstalled(homeDir: string): Promise<boolean> {
+  const file = path.join(homeDir, ".claude", "plugins", "installed_plugins.json");
+  const registry = jsonObject(file, await snapshot(file) ?? "");
+  const plugins = registry.plugins;
+  if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return false;
+  for (const [key, entries] of Object.entries(plugins)) {
+    if (!key.startsWith("breadcrumbs@") || !Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const installPath = (entry as { installPath?: unknown })?.installPath;
+      if (typeof installPath === "string" && (await pathExists(installPath))) return true;
+    }
+  }
+  return false;
+}
+
+export async function fileProviderStatus(agent: AgentTarget, homeDir: string, options: StatusOptions, projectProgress: string): Promise<StatusResult> {
+  const { bootstrap, mcpConfig, skill, legacySkill } = providerFiles(agent, homeDir, options);
+  const projectScope = options.scope === "project";
+  const projectInitialized = await pathExists(projectProgress);
+  const bootstrapInstalled = !projectScope && await fileContains(bootstrap, BOOTSTRAP_START);
+  if (agent === "claude" || projectScope) {
+    const { mcpServers } = jsonObject(mcpConfig, await snapshot(mcpConfig) ?? "");
+    return {
+      agent, projectInitialized, bootstrapInstalled,
+      mcpConfigured: Boolean(mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers) &&
+        (MCP_SERVER_NAME in mcpServers || LEGACY_MCP_SERVER_NAME in mcpServers)),
+      pluginInstalled: !projectScope && await claudePluginInstalled(homeDir),
+      files: { ...(!projectScope && { bootstrap }), mcpConfig, projectProgress }
+    };
+  }
+  const target = !(await pathExists(skill)) && await pathExists(legacySkill) ? legacySkill : skill;
+  return {
+    agent, projectInitialized, bootstrapInstalled,
+    mcpConfigured: await fileContains(mcpConfig, CODEX_MCP_START),
+    skillInstalled: await pathExists(target),
+    files: { bootstrap, skill: target, mcpConfig, projectProgress }
+  };
+}

@@ -23,12 +23,15 @@
     "templates/project-progress",
     "agent-instructions",
     "skills/breadcrumbs",
+    ".claude-plugin",
+    "commands",
     ".codex-plugin",
     ".agents/plugins",
     ".mcp.json",
     ".mcp.codex.json",
     "hooks",
     "TESTING.md",
+    "MANUAL_TESTING.md",
     "README.md",
     "RELEASE_CHECKLIST.md"
   ],
@@ -38,18 +41,17 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "bench:build": "tsc -p bench/tsconfig.json",
     "bench": "npm run bench:build && node bench/dist/harness/cli.js",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && rolldown -c",
     "mcp": "node dist/src/mcp/server.js",
     "prepare": "npm run build",
     "prepack": "npm run build"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "^4.6.7"
-  },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "26.0.1",
+    "rolldown": "1.2.19",
     "typescript": "6.0.3",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "zod": "^4.6.7"
   }
 }

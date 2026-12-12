@@ -1,5 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { parseFrontmatter, parseProjectSummary, renderLastRuntime, scanLines, splitFrontmatter } from "../../src/mcp/markdown.js";
+import { replaceFrontmatterValue, replaceSection } from "../../src/mcp/writer.js";
+
+describe("Markdown round trips", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const other = eol === "\n" ? "\r\n" : "\n";
+    for (const fence of ["````", "~~~~"]) {
+      it(`keeps neighboring bytes with ${fence} and a ${JSON.stringify(eol)} header`, () => {
+        const header = ["---", "status: active", " status : blocked", "project: 東京 🦉", "---", ""].join(eol);
+        const sample = ["## Done", "", fence + "md", "## Next Action", fence.slice(1), fence, ""].join(other);
+        const tail = ["# Weitere Schritte", "", "- [ ] café", "  1. [ ] ніч", ""].join(other);
+        const file = header + sample + "## Next Action" + eol + "old" + eol + tail;
+        const changed = replaceSection(replaceFrontmatterValue(file, "status", "done"), "Next Action", "Überprüfen");
+        expect(changed.startsWith(header.replace(" status : blocked", "status: done") + sample)).toBe(true);
+        expect(changed.endsWith(tail)).toBe(true);
+        expect(parseProjectSummary(changed)).toMatchObject({ status: "done", project: "東京 🦉", nextAction: "Überprüfen" });
+        expect(replaceSection(changed, "Next Action", "Überprüfen")).toBe(changed);
+      });
+    }
+  }
+});
 
 describe("parseProjectSummary", () => {
   it("returns a compact project summary", () => {
@@ -123,6 +143,14 @@ describe("parseProjectSummary path reconciliation", () => {
 
   it("falls back to the frontmatter path when no progressPath is known", () => {
     expect(parseProjectSummary(STALE).path).toBe("C:/old/location");
+  });
+
+  it.each([
+    ["/work/demo/Progress.md", "/work/demo"],
+    ["/project-progress/Progress.md", "/"],
+    ["D:/project-progress/Progress.md", "D:/"]
+  ])("derives the project directory for %s", (file, expected) => {
+    expect(parseProjectSummary(STALE, file).path).toBe(expected);
   });
 });
 

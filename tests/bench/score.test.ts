@@ -19,6 +19,11 @@ function tool(name: string, filePath: string, tokens: number): TranscriptEvent {
 }
 
 describe("scoreTranscript", () => {
+  it("rejects unsafe cumulative token counts", () => {
+    const events = [assistant("start", Number.MAX_SAFE_INTEGER), assistant("next", 2)];
+    expect(() => scoreTranscript(events, expectations)).toThrow(/token total/);
+  });
+
   it("counts tokens up to and including the first correct action", () => {
     const events = [
       assistant("Reading Progress.md", 100),

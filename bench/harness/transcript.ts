@@ -32,12 +32,15 @@ export function parseTranscript(jsonl: string): TranscriptEvent[] {
       throw new Error(`transcript line ${index + 1} is not valid JSON`);
     }
 
-    const kind = parsed.kind;
+    const kind = parsed?.kind;
     if (kind !== "assistant" && kind !== "tool") {
       throw new Error(`transcript line ${index + 1} has unknown kind ${JSON.stringify(kind)}`);
     }
 
-    const tokens = typeof parsed.tokens === "number" ? parsed.tokens : 0;
+    const { tokens = 0 } = parsed;
+    if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) {
+      throw new Error(`transcript line ${index + 1} has invalid tokens`);
+    }
 
     events.push({
       kind,

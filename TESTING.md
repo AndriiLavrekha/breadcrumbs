@@ -16,7 +16,7 @@ npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs install -g codex --v
 npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs doctor -g codex
 ```
 
-For native Codex plugin testing, also check `codex plugin list`, then start a new Codex session and trust the bundled `project-progress` hooks in `/hooks` if marked untrusted.
+For native Codex plugin testing, also check `codex plugin list`, then start a new Codex session and review the bundled `breadcrumbs` hooks in `/hooks` if marked untrusted.
 
 Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config installed, index directory available, Codex skill installed (Codex only). Fix any failure before testing project behavior.
 
@@ -65,7 +65,7 @@ npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs install-mcp --roots 
 
 Ask the agent: `Use the Breadcrumbs MCP tools to refresh projects, then list active and blocked projects.`
 
-**Expected:** `refresh_projects` updates `~/.awesome-progress-tracker/projects.json` and `Projects.md`; `list_projects`/`list_active_projects`/`list_blocked_projects` return compact summaries; individual reads still reflect the real `Progress.md`.
+**Expected** — `refresh_projects` updates `~/.awesome-progress-tracker/projects.json` and `Projects.md`. Call `list_projects` with `status` set to `active` and then `blocked`. Check that each response contains only matching summaries and that individual reads reflect the current `Progress.md`.
 
 **Broken if:** MCP tools are unavailable after restart, `refresh_projects` misses initialized projects under configured roots, or index files are missing after refresh.
 

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
@@ -68,7 +69,242 @@ function mockHermesLifecycle(options: { installed?: boolean } = {}): void {
   });
 }
 
+describe("provider install contract", () => {
+  it("removes both Hermes components if listing fails after the MCP add succeeded", async () => {
+    let added = false;
+    const calls: string[] = [];
+    const commandRunner = async (_command: string, args: string[]) => {
+      const action = args.slice(0, 2).join(" ");
+      calls.push(action);
+      if (action === "mcp add") added = true;
+      if (action === "mcp list" && added) throw new Error("list failed");
+      return { stdout: "", stderr: "" };
+    };
+    await expect(installAgent({ agent: "hermes", commandRunner })).rejects.toThrow("list failed");
+    expect(calls.slice(-2)).toEqual(["mcp remove", "skills uninstall"]);
+  });
+
+  it("refuses an unmarked Codex MCP server with a conflicting name", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-toml-"));
+    const file = path.join(homeDir, ".codex", "config.toml");
+    await fs.mkdir(path.dirname(file));
+    const original = '[mcp_servers."breadcrumbs"]\ncommand = "personal"\n';
+    await fs.writeFile(file, original);
+    await expect(installAgent({ homeDir, agent: "codex" })).rejects.toThrow(/conflicting/);
+    expect(await fs.readFile(file, "utf8")).toBe(original);
+  });
+
+  it("protects a manually created legacy JSON entry without a matching bootstrap", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-legacy-"));
+    const file = path.join(homeDir, ".claude.json");
+    const original = JSON.stringify({ mcpServers: { "awesome-progress-tracker": { command: "personal" } } });
+    await fs.writeFile(file, original);
+    await expect(installAgent({ homeDir })).rejects.toThrow(/modified/);
+    await expect(uninstallAgent({ homeDir })).rejects.toThrow(/modified/);
+    expect(await fs.readFile(file, "utf8")).toBe(original);
+  });
+
+  it("refuses to write through a directory at a managed target", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-directory-"));
+    await fs.mkdir(path.join(homeDir, ".claude.json"));
+    await expect(installAgent({ homeDir })).rejects.toThrow(/regular file/);
+    await expect(fs.stat(path.join(homeDir, ".claude", "CLAUDE.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["claude", "codex", "hermes"] as const)("installs, verifies and removes only managed %s components", async (agent) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-contract-"));
+    let skill = false;
+    let mcp = false;
+    const commandRunner = async (_command: string, [component, action]: string[]) => {
+      if (component === "skills" && action === "install") skill = true;
+      if (component === "skills" && action === "uninstall") skill = false;
+      if (component === "mcp" && action === "add") mcp = true;
+      if (component === "mcp" && action === "remove") mcp = false;
+      const present = component === "skills" ? skill : mcp;
+      return { stdout: present ? "breadcrumbs enabled" : "", stderr: "" };
+    };
+    const options = { agent, homeDir, cwd: homeDir, commandRunner };
+    await installAgent(options);
+    expect((await readStatus(options)).mcpConfigured).toBe(true);
+    expect((await runDoctor(options)).ok).toBe(true);
+    await uninstallAgent(options);
+    expect((await readStatus(options)).mcpConfigured).toBe(false);
+    expect((await uninstallAgent(options)).changedFiles).toEqual([]);
+  });
+
+  it.each(["claude", "codex"] as const)("preflights all %s targets before installing", async (agent) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-invalid-"));
+    const profile = path.join(homeDir, "." + agent);
+    await fs.mkdir(profile);
+    const config = agent === "codex" ? path.join(profile, "config.toml") : path.join(homeDir, ".claude.json");
+    const original = agent === "codex" ? '# breadcrumbs:mcp:start\nI am editing this' : '{"mcpServers":[]}';
+    await fs.writeFile(config, original);
+    await expect(installAgent({ agent, homeDir })).rejects.toThrow();
+    expect(await fs.readdir(profile)).toEqual(agent === "codex" ? ["config.toml"] : []);
+    expect(await fs.readFile(config, "utf8")).toBe(original);
+  });
+
+  it.each(["AGENTS.md", "SKILL.md", "config.toml"])("rolls back a previous-release upgrade when %s fails", async (failure) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-rollback-"));
+    const profile = path.join(homeDir, ".codex");
+    const memory = path.join(profile, "AGENTS.md");
+    const config = path.join(profile, "config.toml");
+    const skill = path.join(profile, "skills/breadcrumbs/SKILL.md");
+    const old = [
+      '# my own settings', '# breadcrumbs:mcp:start', '[mcp_servers.breadcrumbs]', 'command = "npx"',
+      'args = ["-y", "github:AndriiLavrekha/breadcrumbs", "mcp"]', 'startup_timeout_sec = 20', '',
+      '[mcp_servers.breadcrumbs.env]', 'PROJECT_PROGRESS_ROOTS = "C:/old"', 'npm_config_allow_git = "all"',
+      '# breadcrumbs:mcp:end', ''
+    ].join("\r\n");
+    await fs.mkdir(profile);
+    await fs.writeFile(memory, "My own notes.  \r\n");
+    await fs.writeFile(config, old);
+    const operation = failure === "SKILL.md" ? "link" : "rename";
+    const publish = fs[operation];
+    const spy = vi.spyOn(fs, operation).mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === failure) throw new Error("injected failure");
+      await publish(from, to);
+    });
+    const options = { homeDir, agent: "codex" as const, roots: "C:/new" };
+    try {
+      await expect(installAgent(options)).rejects.toThrow("injected failure");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(memory, "utf8")).toBe("My own notes.  \r\n");
+    expect(await fs.readFile(config, "utf8")).toBe(old);
+    await expect(fs.stat(skill)).rejects.toMatchObject({ code: "ENOENT" });
+    await installAgent(options);
+    expect(await fs.readFile(config, "utf8")).toBe(old.replace("C:/old", "C:/new"));
+    await installAgent({ ...options, roots: "C:/old" });
+    expect(await fs.readFile(config, "utf8")).toBe(old);
+  });
+
+  it("reports incomplete rollback and preserves intervening user edits", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-edited-"));
+    const memory = path.join(homeDir, ".claude", "CLAUDE.md");
+    const link = fs.link;
+    const spy = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      if (String(to).endsWith(".claude.json")) {
+        await fs.writeFile(memory, "manual edit");
+        throw new Error("config failed");
+      }
+      await link(from, to);
+    });
+    try {
+      await expect(installAgent({ homeDir })).rejects.toThrow(/config failed[\s\S]*Rollback failed[\s\S]*CLAUDE.md/);
+      expect(await fs.readFile(memory, "utf8")).toBe("manual edit");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(["bootstrap", "skill", "mcpConfig"])("protects modified Codex %s on reinstall and removal", async (file) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-edited-"));
+    const options = { homeDir, agent: "codex" as const };
+    await installAgent(options);
+    const { files } = await readStatus(options);
+    const content = (await fs.readFile(files[file], "utf8")).replace(/## Breadcrumbs|command = "npx"|name: breadcrumbs/, "manual edit");
+    await fs.writeFile(files[file], content);
+    await expect(installAgent(options)).rejects.toThrow(/modified/);
+    await expect(uninstallAgent(options)).rejects.toThrow(/modified/);
+    expect(await fs.readFile(files[file], "utf8")).toBe(content);
+    expect(await fs.readFile(files.bootstrap, "utf8")).toContain("<!-- breadcrumbs:start -->");
+  });
+
+  it("preserves user-created server entries with a conflicting name", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-collision-"));
+    const file = path.join(homeDir, ".claude.json");
+    const original = JSON.stringify({ mcpServers: { breadcrumbs: { command: "personal" } } });
+    await fs.writeFile(file, original);
+    await expect(installAgent({ homeDir })).rejects.toThrow(/modified/);
+    await expect(uninstallAgent({ homeDir })).rejects.toThrow(/modified/);
+    expect(await fs.readFile(file, "utf8")).toBe(original);
+  });
+});
+
 describe("npm CLI", () => {
+  it("returns a failing process exit code for a failed JSON doctor report", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-doctor-"));
+    const result = spawnSync(process.execPath, ["dist/src/cli.js", "doctor", "--json"], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, AWESOME_PROGRESS_TRACKER_HOME: home },
+      encoding: "utf-8"
+    });
+    expect(JSON.parse(result.stdout).ok).toBe(false);
+    expect(result.status).toBe(1);
+  });
+
+  it("verifies the project-local MCP install without requiring user bootstrap files", async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-local-"));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "npm_execpath"));
+    const result = spawnSync(process.execPath, [path.resolve("dist/src/cli.js"), "install-mcp", "--local", "--verify"], {
+      cwd,
+      env: { ...env, HOME: cwd, USERPROFILE: cwd, AWESOME_PROGRESS_TRACKER_HOME: cwd },
+      encoding: "utf-8"
+    });
+    expect(result.stdout).toContain("doctor_ok: true");
+    expect(result.status).toBe(0);
+  });
+
+  it("keeps literal project names and paths when filling templates", async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-$&-2026-06-26-"));
+    const projectName = "Budget $& 2026-06-26";
+    const result = await initProject({ cwd, projectName, today: "2026-12-12" });
+    const text = await fs.readFile(path.join(result.targetProgressDir, "Progress.md"), "utf-8");
+    expect(text).toContain(`project: ${projectName}\n`);
+    expect(text).toContain(`path: ${cwd.replace(/\\/g, "/")}\n`);
+  });
+
+  it("only creates each missing template once during concurrent initialization", async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-init-"));
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => initProject({ cwd })));
+    const created = results.flatMap((result) => result.status === "fulfilled" ? result.value.createdFiles : []);
+    expect(created).toHaveLength(6);
+    expect(new Set(created).size).toBe(6);
+  });
+
+  it.each([["install", 1], ["install-mcp", 0]] as const)("returns the verified %s result with only Hermes MCP available", async (command, code) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-hermes-"));
+    vi.stubEnv("AWESOME_PROGRESS_TRACKER_HOME", home);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockHermesLifecycle();
+    try {
+      expect(await runCli([command, "-g", "hermes", "--verify"])).toBe(code);
+      expect(log).toHaveBeenCalledWith(`doctor_ok: ${code === 0}`);
+      if (command === "install-mcp") {
+        expect(spawnMock.mock.calls.some(([, args]) => args[0] === "skills")).toBe(false);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      log.mockRestore();
+      spawnMock.mockReset();
+    }
+  });
+
+  it.each(["   ", "one\ntwo"])("rejects invalid project names before writing templates", async (projectName) => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-invalid-"));
+    await expect(initProject({ cwd, projectName })).rejects.toThrow(/project name/i);
+    expect(await fs.readdir(cwd)).toEqual([]);
+  });
+
+  it("keeps literal roots on repeated Codex installs", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-codex-"));
+    const options = { agent: "codex" as const, homeDir, roots: "C:/repo/$&", mcpOnly: true };
+    const [config] = (await installAgent(options)).writtenFiles;
+    const first = await fs.readFile(config, "utf-8");
+    await installAgent(options);
+    expect(await fs.readFile(config, "utf-8")).toBe(first);
+  });
+
+  it("does not discard an invalid existing MCP server list", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-claude-"));
+    const file = path.join(homeDir, ".claude.json");
+    const original = JSON.stringify({ mcpServers: ["existing"] });
+    await fs.writeFile(file, original);
+    await expect(installAgent({ homeDir, mcpOnly: true })).rejects.toThrow(/mcpServers/);
+    expect(await fs.readFile(file, "utf-8")).toBe(original);
+  });
+
   it("uses Breadcrumbs in help while documenting the legacy aliases", () => {
     expect(helpText()).toContain("Breadcrumbs");
     expect(helpText()).toContain("breadcrumbs init");

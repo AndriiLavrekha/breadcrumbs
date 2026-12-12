@@ -65,6 +65,7 @@ export async function treeFingerprint(cwd: string): Promise<string | undefined> 
   // -z keeps paths unquoted; --untracked-files=all lists files inside untracked directories.
   const out = git(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"]);
   if (out === null) return undefined;
+  let root: string | undefined;
   const hash = createHash("sha256");
   const entries = out.split("\0");
   for (let i = 0; i < entries.length; i++) {
@@ -74,9 +75,11 @@ export async function treeFingerprint(cwd: string): Promise<string | undefined> 
     if (entry[0] === "R" || entry[0] === "C") i++;
     const file = entry.slice(3);
     if (isProgressFile(file)) continue;
+    // Porcelain paths are relative to the repository root even when the hook starts below it.
+    root ??= git(cwd, ["rev-parse", "--show-toplevel"])?.trimEnd() || cwd;
     let stamp = "-";
     try {
-      const stat = await fs.stat(path.join(cwd, file));
+      const stat = await fs.stat(path.join(root, file));
       stamp = `${stat.size}:${stat.mtimeMs}`;
     } catch {
       // deleted in the tree: the status line alone describes it

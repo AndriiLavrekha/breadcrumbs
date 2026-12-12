@@ -1,8 +1,8 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, writeTextAtomic } from "../fs-util.js";
-import { discoverProjects } from "./discovery.js";
+import { enqueueWrite, pathExists, writeTextAtomic } from "../fs-util.js";
+import { discoverProjectsWithDiagnostics } from "./discovery.js";
 function defaultHomeDir() {
     return process.env.AWESOME_PROGRESS_TRACKER_HOME ?? os.homedir();
 }
@@ -19,7 +19,7 @@ function sortProjects(projects) {
     return [...projects].sort((left, right) => left.project.localeCompare(right.project));
 }
 function projectKey(project) {
-    return project.progressPath || `${project.path}/${project.project}`;
+    return normalizePath(project.progressPath) || `${project.path}/${project.project}`;
 }
 export function mergeProjects(existing, incoming) {
     const byKey = new Map();
@@ -29,11 +29,14 @@ export function mergeProjects(existing, incoming) {
         byKey.set(projectKey(project), project);
     return sortProjects([...byKey.values()]);
 }
+export function scanRoots(roots) {
+    return [...new Set(roots.map(normalizePath))].sort();
+}
 function normalizePath(value) {
     if (!value)
         return "";
     const resolved = path.resolve(value).replace(/\\/g, "/").replace(/\/+$/, "");
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved || "/";
 }
 export function isUnderRoots(targetPath, roots) {
     const target = normalizePath(targetPath);
@@ -43,7 +46,7 @@ export function isUnderRoots(targetPath, roots) {
         const normalizedRoot = normalizePath(root);
         if (!normalizedRoot)
             return false;
-        return target === normalizedRoot || target.startsWith(`${normalizedRoot}/`);
+        return target === normalizedRoot || target.startsWith(normalizedRoot === "/" ? "/" : `${normalizedRoot}/`);
     });
 }
 const RESTART_NOTE = "Roots are read when the MCP server starts, so restart the agent session after changing PROJECT_PROGRESS_ROOTS.";
@@ -65,9 +68,8 @@ export function rootsHint(roots, projects) {
 export function renderProjectsMarkdown(index) {
     const rows = index.projects
         .map((project) => {
-        const safeProject = project.project.replace(/\|/g, "\\|");
-        const safeNextAction = project.nextAction.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
-        return `| ${safeProject} | ${project.status} | ${project.updated} | ${safeNextAction} | ${project.path} |`;
+        const cells = [project.project, project.status, project.updated, project.nextAction, project.path];
+        return `| ${cells.map((cell) => cell.replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|")).join(" | ")} |`;
     })
         .join("\n");
     return `# Breadcrumbs Projects
@@ -78,6 +80,11 @@ Updated: ${index.updatedAt}
 | --- | --- | --- | --- | --- |
 ${rows}
 `;
+}
+function isCachedProject(row) {
+    return !!row && typeof row.progressPath === "string" && row.progressPath.length > 0 &&
+        typeof row.project === "string" && typeof row.path === "string" &&
+        typeof row.status === "string" && typeof row.updated === "string" && typeof row.nextAction === "string";
 }
 export async function readProjectIndex(options = {}) {
     const filePath = indexJsonPath(options.homeDir);
@@ -102,7 +109,10 @@ export async function readProjectIndex(options = {}) {
     return {
         schemaVersion: 1,
         updatedAt: String(parsed.updatedAt ?? ""),
-        projects: Array.isArray(parsed.projects) ? parsed.projects : []
+        lastFullScanAt: typeof parsed.lastFullScanAt === "string" ? parsed.lastFullScanAt : undefined,
+        scannedRoots: Array.isArray(parsed.scannedRoots) && parsed.scannedRoots.every((root) => typeof root === "string")
+            ? parsed.scannedRoots : undefined,
+        projects: Array.isArray(parsed.projects) ? parsed.projects.filter(isCachedProject) : []
     };
 }
 export async function writeProjectIndex(index, options = {}) {
@@ -114,36 +124,42 @@ export async function writeProjectIndex(index, options = {}) {
     }
 }
 export async function refreshProjectIndex(projectRoots, exclude, options = {}) {
-    const existing = await readProjectIndex(options);
-    const discovered = await discoverProjects({ projectRoots, exclude });
-    const discoveredKeys = new Set(discovered.map((project) => project.progressPath));
-    // Discovery is authoritative for the scanned roots. Keep an existing entry only when it is
-    // not rediscovered, not inside a scanned root (those are fully re-derived from disk), and its
-    // Progress.md still exists. This prunes deleted, moved, and out-of-scope projects instead of
-    // accumulating them forever.
-    const kept = [];
-    for (const project of existing.projects) {
-        if (discoveredKeys.has(project.progressPath))
-            continue;
-        if (isUnderRoots(project.progressPath, projectRoots))
-            continue;
-        if (!(await pathExists(project.progressPath)))
-            continue;
-        kept.push(project);
-    }
-    const updated = {
-        schemaVersion: 1,
-        updatedAt: (options.now ?? new Date()).toISOString(),
-        projects: mergeProjects(kept, discovered)
-    };
-    await writeProjectIndex(updated, options);
-    return updated;
+    return enqueueWrite(indexJsonPath(options.homeDir), async () => {
+        const { projects, diagnostics } = await discoverProjectsWithDiagnostics({ projectRoots, exclude });
+        const existing = await readProjectIndex(options);
+        const kept = [];
+        for (const project of existing.projects) {
+            // Only a successful scan is authoritative. Keep the last known summary during an outage.
+            if (isUnderRoots(project.progressPath, diagnostics.unreadableDirectories) ||
+                diagnostics.unreadableFiles.includes(project.progressPath) ||
+                (!isUnderRoots(project.progressPath, projectRoots) && await pathExists(project.progressPath))) {
+                kept.push(project);
+            }
+        }
+        const partial = diagnostics.unreadableDirectories.length > 0 || diagnostics.unreadableFiles.length > 0;
+        const updatedAt = (options.now ?? new Date()).toISOString();
+        const updated = {
+            schemaVersion: 1,
+            updatedAt,
+            lastFullScanAt: partial ? existing.lastFullScanAt : updatedAt,
+            scannedRoots: partial ? undefined : scanRoots(projectRoots),
+            projects: mergeProjects(kept, projects)
+        };
+        await writeProjectIndex(updated, options);
+        if (partial) {
+            return { ...updated, diagnostics };
+        }
+        return updated;
+    });
 }
 export async function upsertIndexedProject(project, options = {}) {
-    const existing = await readProjectIndex(options);
-    await writeProjectIndex({
-        schemaVersion: 1,
-        updatedAt: (options.now ?? new Date()).toISOString(),
-        projects: mergeProjects(existing.projects, [project])
-    }, { ...options, writeMarkdown: false });
+    return enqueueWrite(indexJsonPath(options.homeDir), async () => {
+        const existing = await readProjectIndex(options);
+        const writeMarkdown = options.writeMarkdown ?? await pathExists(indexMarkdownPath(options.homeDir));
+        await writeProjectIndex({
+            ...existing,
+            updatedAt: (options.now ?? new Date()).toISOString(),
+            projects: mergeProjects(existing.projects, [project])
+        }, { ...options, writeMarkdown });
+    });
 }

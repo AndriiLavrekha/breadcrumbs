@@ -99,11 +99,11 @@ The checked items below are historical evidence, not verification of the Breadcr
 
 ## Codex plugin
 
-- [x] `.codex-plugin/plugin.json` references `./skills/`, `./.mcp.json`, and `./hooks/hooks-codex.json`.
+- [x] `.codex-plugin/plugin.json` references `./skills/`, `./.mcp.codex.json`, and `./hooks/hooks-codex.json`.
 - [x] `.agents/plugins/marketplace.json` lists the plugin with `source.path` "." and `ON_INSTALL` auth.
 - [x] `hooks/hooks-codex.json` wires SessionStart/UserPromptSubmit/PreToolUse/Stop to the adapter via `${PLUGIN_ROOT}` (no Claude-only `if`).
 - [x] Adapter output uses the shared `hookSpecificOutput` / `systemMessage` shape Codex and Claude Code both accept.
-- [x] Installs cleanly via `codex plugin marketplace add` + `codex plugin add project-progress@<marketplace>`.
+- [x] Installs cleanly via `codex plugin marketplace add` + `codex plugin add breadcrumbs@breadcrumbs`.
 - [ ] Plugin hooks are trusted on first run (Codex prompts; document that users approve once).
 
 ### Release rollout started, 2026-10-21

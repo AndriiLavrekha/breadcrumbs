@@ -7,17 +7,35 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      # Test the committed runtime before the prepare script can rebuild it.
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
-      - run: npm test
-      # dist/ is committed and plugin installs run it with no build step, so a stale dist reaches users.
-      # Rebuilding from empty also exposes outputs of deleted sources, and `git status` catches new untracked files.
-      - run: rm -rf dist && npm run build
-      - run: test -z "$(git status --porcelain -- dist)"
+      - run: npm run bench:build
+      - name: Test source and offline npm distribution
+        # Limit concurrent Git subprocesses on Windows.
+        run: npm test -- --maxWorkers=${{ runner.os == 'Windows' && 2 || 4 }}
+      - name: Verify two clean builds match the shipped runtime
+        shell: bash
+        run: |
+          test "$(pwd -P)" = "$(cd "$GITHUB_WORKSPACE" && pwd -P)"
+          for pass in 1 2; do
+            rm -rf -- ./dist
+            npm run build
+            changes=$(git status --porcelain --untracked-files=all -- dist)
+            if [[ -n "$changes" ]]; then
+              echo "Build $pass differs from the committed distribution"
+              echo "$changes"
+              exit 1
+            fi
+          done

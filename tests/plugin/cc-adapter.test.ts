@@ -202,6 +202,18 @@ describe("cc-adapter session-start", () => {
     });
   });
 
+  it("reports invalid Progress.md bytes without replacing them during handoff", async () => {
+    await withTrackerHome(async () => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({}));
+      await fs.appendFile(file, Buffer.from([0xe9]));
+      const before = await fs.readFile(file);
+      const result = await handleSessionStart({ cwd, session_id: `invalid-${Date.now()}` });
+      expect(result.stdout).toContain("not valid UTF-8");
+      expect(await fs.readFile(file)).toEqual(before);
+    });
+  });
+
   it("quotes the compact target without a trailing separator", async () => {
     await withTrackerHome(async () => {
       const dir = await makeRepo();
@@ -565,6 +577,17 @@ describe("cc-adapter stop reminder", () => {
     expect(result.stderr).toBeUndefined();
   });
 
+  it("warns without blocking or changing handoff when no session id can track the block", async () => {
+    const cwd = await makeRepo();
+    const previous = progressDoc({ handoff: "clean", session_id: "previous" });
+    const file = await writeProgress(cwd, previous);
+    await fs.writeFile(path.join(cwd, "app.txt"), "work");
+    const result = await handleStop({ cwd });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("not updated");
+    expect(await fs.readFile(file, "utf-8")).toBe(previous);
+  });
+
   it("includes secret-like value warnings in the block message", async () => {
     const dir = await makeRepo();
     await writeProgress(dir, progressDoc({}).replace("Wire the widget.", "token sk-abcdefghijklmnop0123456789"));
@@ -903,6 +926,19 @@ describe("cc-adapter session-start drift", () => {
 });
 
 describe("cc-adapter body-hash freshness", () => {
+  it("does not satisfy freshness by creating handoff metadata in a file without frontmatter", async () => {
+    await withTrackerHome(async () => {
+      const cwd = await makeRepo();
+      const body = "## Resume Snapshot\n\nNeeds repair.\n";
+      const file = await writeProgress(cwd, body);
+      const event = { cwd, session_id: `no-frontmatter-${Date.now()}` };
+      await handleSessionStart(event);
+      await fs.writeFile(path.join(cwd, "app.txt"), "work");
+      expect((await handleStop(event)).code).toBe(2);
+      expect(await fs.readFile(file, "utf-8")).toBe(body);
+    });
+  });
+
   it("blocks a stop when only frontmatter changed since session start", async () => {
     await withTrackerHome(async () => {
       const dir = await makeRepo();
@@ -1562,6 +1598,48 @@ describe("cc-adapter session handoff", () => {
       expect(frontmatter.session_id).toBe("earlier-session");
     });
   });
+
+  it("keeps the previous interrupted session's identity across a read-only session", async () => {
+    await withTrackerHome(async () => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({ handoff: "interrupted", session_id: "previous" }));
+      const event = { cwd, session_id: `read-only-${Date.now()}` };
+      await handleSessionStart(event);
+      await handleStop(event);
+      expect(parseFrontmatter(await fs.readFile(file, "utf-8"))).toMatchObject({
+        handoff: "interrupted", session_id: "previous"
+      });
+    });
+  });
+
+  it("attributes a fresh checkpoint after a read-only turn to the current session", async () => {
+    await withTrackerHome(async () => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({ handoff: "clean", session_id: "previous" }));
+      const event = { cwd, session_id: `multi-turn-${Date.now()}` };
+      await handleSessionStart(event);
+      await handleStop(event);
+      await fs.writeFile(path.join(cwd, "app.txt"), "work");
+      await fs.appendFile(file, "\nRecorded work.\n");
+      await handleStop(event);
+      expect(parseFrontmatter(await fs.readFile(file, "utf-8"))).toMatchObject({
+        handoff: "clean", session_id: event.session_id
+      });
+    });
+  });
+
+  it("detects further edits to a dirty file when the tracked project is a Git subdirectory", async () => {
+    await withTrackerHome(async () => {
+      const cwd = path.join(await makeRepo(), "packages", "widget");
+      await writeProgress(cwd, progressDoc({}));
+      const dirty = path.join(cwd, "app.txt");
+      await fs.writeFile(dirty, "existing");
+      const event = { cwd, session_id: `nested-${Date.now()}` };
+      await handleSessionStart(event);
+      await fs.appendFile(dirty, " plus new changes");
+      expect((await handleStop(event)).code).toBe(2);
+    });
+  });
 });
 
 describe("cc-adapter project state writes", () => {
@@ -1775,18 +1853,15 @@ describe("cc-adapter last runtime", () => {
     });
   });
 
-  it("fills blank, any letter-case, quoted unknown, and quoted spaces", async () => {
+  it.each(["", "UNKNOWN", '"unknown"', "'unknown'", '"   "', undefined])("fills an unknown or missing provider %j", async (provider) => {
     await withTrackerHome(async () => {
-      for (const provider of ["", "UNKNOWN", '"unknown"', "'unknown'", '"   "']) {
-        const filled = await freshStop({ provider_last_used: provider }, "codex", true, true);
-        expect(filled.frontmatter.provider_last_used).toBe("codex");
-      }
-      const missing = await freshStop({}, "codex", true, true);
-      expect(missing.frontmatter.provider_last_used).toBe("codex");
+      const fields: Record<string, string> = provider === undefined ? {} : { provider_last_used: provider };
+      const filled = await freshStop(fields, "codex", true, true);
+      expect(filled.frontmatter.provider_last_used).toBe("codex");
     });
   });
 
-  it("keeps a known provider, including false and integers, and ignores an invalid slug", async () => {
+  it("keeps a known provider and its model", async () => {
     await withTrackerHome(async () => {
       const kept = await freshStop(
         {
@@ -1802,14 +1877,18 @@ describe("cc-adapter last runtime", () => {
       );
       expect(kept.frontmatter.provider_last_used).toBe("grok");
       expect(kept.frontmatter.model_last_used).toBe("grok-4.7");
+    });
+  });
 
-      const boolProvider = await freshStop({ provider_last_used: "false" }, "claude-code", true, true);
-      expect(boolProvider.frontmatter.provider_last_used).toBe(false);
-      const zero = await freshStop({ provider_last_used: "0" }, "claude-code", true, true);
-      expect(zero.frontmatter.provider_last_used).toBe(0);
-      const ten = await freshStop({ provider_last_used: "10" }, "claude-code", true, true);
-      expect(ten.frontmatter.provider_last_used).toBe(10);
+  it.each([false, 0, 10])("preserves a provider parsed as %j", async (provider) => {
+    await withTrackerHome(async () => {
+      const kept = await freshStop({ provider_last_used: String(provider) }, "claude-code", true, true);
+      expect(kept.frontmatter.provider_last_used).toBe(provider);
+    });
+  });
 
+  it("ignores an invalid provider slug", async () => {
+    await withTrackerHome(async () => {
       const invalid = await freshStop({ provider_last_used: "unknown" }, "Claude Code", true, true);
       expect(invalid.frontmatter.provider_last_used).toBe("unknown");
     });

@@ -1,13 +1,48 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { withWriteLock } from "./write-lock.js";
+// Keep a BOM so the hash covers every byte. Never persist lossy replacement characters.
+export async function readUtf8(filePath) {
+    const bytes = await fs.readFile(filePath);
+    try {
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    }
+    catch {
+        throw new Error(`${path.basename(filePath)} is not valid UTF-8; convert it to UTF-8 first.`);
+    }
+}
+// Queue local calls to avoid competing for the same interprocess lock.
+const writeQueues = new Map();
+export function enqueueWrite(filePath, task) {
+    const resolved = path.resolve(filePath);
+    const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    const previous = writeQueues.get(key) ?? Promise.resolve();
+    const run = previous.then(() => withWriteLock(key, task));
+    const settled = run.then(() => undefined, () => undefined);
+    writeQueues.set(key, settled);
+    void settled.then(() => {
+        if (writeQueues.get(key) === settled)
+            writeQueues.delete(key);
+    });
+    return run;
+}
 // Write to a temp file in the same directory, then rename over the target, so a crash or a second reader
 // never sees a half-written file. Unlike writeFileAtomic in mcp/writer.ts this has no compare-and-swap:
 // two writers racing on the same file can still lose one update.
-export async function writeTextAtomic(filePath, text) {
+export async function writeTextAtomic(filePath, text, createOnly = false) {
     const tempPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
     try {
-        await fs.writeFile(tempPath, text, "utf-8");
-        await fs.rename(tempPath, filePath);
+        const stat = await fs.stat(filePath).catch((error) => {
+            if (error.code !== "ENOENT")
+                throw error;
+            return undefined;
+        });
+        await fs.writeFile(tempPath, text, { flag: "wx", mode: stat ? stat.mode & 0o777 : 0o600 });
+        // A hard link publishes a complete new file without replacing a concurrent creator.
+        if (createOnly)
+            await fs.link(tempPath, filePath);
+        else
+            await fs.rename(tempPath, filePath);
     }
     finally {
         await fs.rm(tempPath, { force: true }).catch(() => undefined);

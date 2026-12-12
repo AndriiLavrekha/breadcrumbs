@@ -12,6 +12,10 @@ const VALID = {
 };
 
 describe("parseExpectations", () => {
+  it("reports an invalid expectations document", () => {
+    expect(() => parseExpectations("null")).toThrow(/expected.json/);
+  });
+
   it("accepts a complete expectations file", () => {
     expect(parseExpectations(JSON.stringify(VALID))).toEqual(VALID);
   });

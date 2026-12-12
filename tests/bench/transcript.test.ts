@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { WRITE_TOOLS, actionString, parseTranscript } from "../../bench/harness/transcript.js";
 
 describe("parseTranscript", () => {
+  it.each([-1, 0.5, "12", null])("rejects invalid token counts %j with a line number", (tokens) => {
+    expect(() => parseTranscript(JSON.stringify({ kind: "assistant", tokens }))).toThrow(/line 1.*tokens/);
+  });
+
+  it("reports the line of a non-object record", () => {
+    expect(() => parseTranscript("null")).toThrow(/line 1/);
+  });
+
   it("parses assistant and tool events", () => {
     const jsonl = [
       JSON.stringify({ kind: "assistant", text: "Reading Progress.md", tokens: 100 }),
