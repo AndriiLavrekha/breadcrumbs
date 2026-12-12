@@ -45,7 +45,7 @@ async function initializationGuidance(cwd: string, hookEventName: string): Promi
   const state = await bestEffortReadProjectState(cwd);
   if (state === "opted-out") return { code: 0 };
 
-  const statusLine = state === "opted-in"
+  const statusLine = state === "opted-in" || state === "initialized"
     ? "This project previously opted in to Breadcrumbs, but `project-progress/Progress.md` is missing."
     : "This project is not initialized with Breadcrumbs.";
   return {

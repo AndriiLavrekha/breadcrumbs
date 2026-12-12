@@ -243,6 +243,20 @@ describe("cc-adapter session-start", () => {
 });
 
 describe("cc-adapter user-prompt-submit", () => {
+  it("recognizes a previously initialized project when Progress.md disappears mid-session", async () => {
+    await withTrackerHome(async () => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({}));
+      const event = { cwd, session_id: `missing-${Date.now()}` };
+      await handleSessionStart(event);
+      await fs.rename(file, file + ".bak");
+      const result = await handleUserPromptSubmit(event);
+      expect(result.stdout).toContain("previously opted in");
+      expect(result.stdout).toContain("is missing");
+      await expect(fs.access(file)).rejects.toThrow();
+    });
+  });
+
   it("emits initialization guidance for an uninitialized project", async () => {
     await withTrackerHome(async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-cc-prompt-empty-"));

@@ -7,6 +7,7 @@ This release candidate focuses on preserving project history and making installa
 - Local CLI and MCP processes coordinate writes to the same files. Concurrent updates retain opt-outs and index entries, and a waiting writer can recover when the owner exits.
 - Interrupted compaction can resume from a temporary record of file hashes. If the archive or source changes unexpectedly, compaction stops for review. A failed MCP archive operation leaves the full Done submission in Progress.md.
 - The index distinguishes a full scan from a single update. Refresh reports unreadable locations. Equivalent paths share an index entry.
+- If an initialized project loses its progress file, the hooks flag the missing file and ask before recreating it.
 - Claude Code and Codex installations check managed files before writing and roll back failed changes. The installer preserves intervening user edits and reports any incomplete rollback.
 - The plugin ships a self-contained MCP runtime. CLI-managed servers use this release's tarball. Reinstalling migrates matching older managed configurations without enabling Git dependencies.
 - Markdown edits preserve surrounding sections, fenced examples and line endings. Benchmark replay handles repeated events and cumulative usage.
