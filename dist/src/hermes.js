@@ -160,7 +160,6 @@ export async function installHermes(options, roots) {
             "npx",
             "--env",
             `PROJECT_PROGRESS_ROOTS=${roots}`,
-            "npm_config_allow_git=all",
             "--args",
             "-y",
             PACKAGE_SPEC,

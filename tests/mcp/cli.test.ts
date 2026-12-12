@@ -25,6 +25,8 @@ import { readProjectTrackingState, setProjectTrackingState } from "../../src/pro
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 
+const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+const pinned = `https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v${version}/andriilavrekha-breadcrumbs-${version}.tgz`;
 const expectedSkillUrl =
   `https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v${
     (JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf-8")) as { version: string })
@@ -176,9 +178,10 @@ describe("provider install contract", () => {
     expect(await fs.readFile(config, "utf8")).toBe(old);
     await expect(fs.stat(skill)).rejects.toMatchObject({ code: "ENOENT" });
     await installAgent(options);
-    expect(await fs.readFile(config, "utf8")).toBe(old.replace("C:/old", "C:/new"));
+    const upgraded = old.replace("github:AndriiLavrekha/breadcrumbs", pinned).replace('npm_config_allow_git = "all"\r\n', "");
+    expect(await fs.readFile(config, "utf8")).toBe(upgraded.replace("C:/old", "C:/new"));
     await installAgent({ ...options, roots: "C:/old" });
-    expect(await fs.readFile(config, "utf8")).toBe(old);
+    expect(await fs.readFile(config, "utf8")).toBe(upgraded);
   });
 
   it("reports incomplete rollback and preserves intervening user edits", async () => {
@@ -211,6 +214,28 @@ describe("provider install contract", () => {
     await expect(uninstallAgent(options)).rejects.toThrow(/modified/);
     expect(await fs.readFile(files[file], "utf8")).toBe(content);
     expect(await fs.readFile(files.bootstrap, "utf8")).toContain("<!-- breadcrumbs:start -->");
+  });
+
+  it.each(["claude", "codex"] as const)("upgrades %s managed instructions and MCP settings from the previous release", async (agent) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-pin-"));
+    const options = { homeDir, agent, roots: "C:/sample" };
+    await installAgent(options);
+    const { files } = await readStatus(options);
+    const legacy = "github:AndriiLavrekha/breadcrumbs";
+    const memory = await fs.readFile(files.bootstrap, "utf8");
+    const config = await fs.readFile(files.mcpConfig, "utf8");
+    await fs.writeFile(files.bootstrap, memory.replaceAll(pinned, legacy));
+    if (agent === "claude") {
+      const old = JSON.parse(config.replace(pinned, legacy));
+      old.mcpServers.breadcrumbs.env.npm_config_allow_git = "all";
+      await fs.writeFile(files.mcpConfig, JSON.stringify(old));
+    } else {
+      await fs.writeFile(files.mcpConfig, config.replace(pinned, legacy)
+        .replace("# breadcrumbs:mcp:end", 'npm_config_allow_git = "all"\n# breadcrumbs:mcp:end'));
+    }
+    await installAgent(options);
+    expect(await fs.readFile(files.bootstrap, "utf8")).toBe(memory);
+    expect(await fs.readFile(files.mcpConfig, "utf8")).toBe(config);
   });
 
   it("preserves user-created server entries with a conflicting name", async () => {
@@ -558,14 +583,13 @@ describe("npm CLI", () => {
     expect(result.writtenFiles).toEqual([claudeMemory, claudeConfig]);
     expect(markdown).toContain("This project is not initialized with Breadcrumbs");
     expect(markdown).toContain("Only initialize after the user says yes");
-    expect(markdown).toContain("npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs init");
+    expect(markdown).toContain(`npx --package=${pinned} breadcrumbs init`);
     expect(config.mcpServers["breadcrumbs"]).toEqual({
       type: "stdio",
       command: "npx",
-      args: ["-y", "github:AndriiLavrekha/breadcrumbs", "mcp"],
+      args: ["-y", pinned, "mcp"],
       env: {
-        PROJECT_PROGRESS_ROOTS: path.resolve("C:/repo").replace(/\\/g, "/"),
-        npm_config_allow_git: "all"
+        PROJECT_PROGRESS_ROOTS: path.resolve("C:/repo").replace(/\\/g, "/")
       }
     });
   });
@@ -586,9 +610,9 @@ describe("npm CLI", () => {
     expect(agentsMarkdown).toContain("ask the user before initializing");
     expect(skillMarkdown).toContain("name: breadcrumbs");
     expect(configToml).toContain("[mcp_servers.breadcrumbs]");
-    expect(configToml).toContain('args = ["-y", "github:AndriiLavrekha/breadcrumbs", "mcp"]');
+    expect(configToml).toContain(`args = ["-y", "${pinned}", "mcp"]`);
     expect(configToml).toContain('PROJECT_PROGRESS_ROOTS = "C:/one;C:/two"');
-    expect(configToml).toContain('npm_config_allow_git = "all"');
+    expect(configToml).not.toContain("npm_config_allow_git");
   });
 
   it("installs Hermes managed skill and MCP server with the command runner", async () => {
@@ -641,10 +665,9 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
-          "npm_config_allow_git=all",
           "--args",
           "-y",
-          "github:AndriiLavrekha/breadcrumbs",
+          pinned,
           "mcp"
         ],
         stdin: "y\n"
@@ -697,10 +720,9 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
-          "npm_config_allow_git=all",
           "--args",
           "-y",
-          "github:AndriiLavrekha/breadcrumbs",
+          pinned,
           "mcp"
         ],
         stdin: "y\n"
@@ -856,10 +878,9 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
-          "npm_config_allow_git=all",
           "--args",
           "-y",
-          "github:AndriiLavrekha/breadcrumbs",
+          pinned,
           "mcp"
         ],
         stdin: "y\n"
@@ -927,10 +948,9 @@ describe("npm CLI", () => {
           "npx",
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
-          "npm_config_allow_git=all",
           "--args",
           "-y",
-          "github:AndriiLavrekha/breadcrumbs",
+          pinned,
           "mcp"
         ],
         stdin: "y\n"
@@ -1280,10 +1300,9 @@ describe("npm CLI", () => {
     expect(config.mcpServers["breadcrumbs"]).toEqual({
       type: "stdio",
       command: "npx",
-      args: ["-y", "github:AndriiLavrekha/breadcrumbs", "mcp"],
+      args: ["-y", pinned, "mcp"],
       env: {
-        PROJECT_PROGRESS_ROOTS: "C:/repo",
-        npm_config_allow_git: "all"
+        PROJECT_PROGRESS_ROOTS: "C:/repo"
       }
     });
   });

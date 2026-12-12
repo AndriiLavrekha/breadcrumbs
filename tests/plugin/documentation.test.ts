@@ -8,6 +8,17 @@ const manual = readFileSync("MANUAL_TESTING.md", "utf8");
 const providerRows = manual.split(/\r?\n/).filter((line) => line.startsWith("| "));
 
 describe("release documentation", () => {
+  it("pins README and testing install commands to the packaged version", () => {
+    const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+    const url = `https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v${version}/andriilavrekha-breadcrumbs-${version}.tgz`;
+    for (const file of ["README.md", "TESTING.md"]) {
+      const guide = readFileSync(file, "utf8");
+      const sources = [...guide.matchAll(/(?:npx --package=|npm install -g )([^\s`]+)/g)].map((match) => match[1]);
+      expect(sources.length, file).toBeGreaterThan(0);
+      expect([...new Set(sources)], file).toEqual([url]);
+    }
+  });
+
   it("lists the same tools in README.md, MANUAL_TESTING.md and the server", () => {
     const tools = toolDefinitions.map(({ name }) => name).sort();
     const table = readme.split("| Tool | What it does |")[1]?.split(/\r?\n\r?\n/)[0] ?? "";

@@ -8,12 +8,12 @@ For the per-release checklist across Claude Code, Codex, Antigravity and Hermes,
 
 ```bash
 # Claude Code
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs install --verify
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs doctor
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs install --verify
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs doctor
 
 # Codex
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs install -g codex --verify
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs doctor -g codex
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs install -g codex --verify
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs doctor -g codex
 ```
 
 For native Codex plugin testing, also check `codex plugin list`, then start a new Codex session and review the bundled `breadcrumbs` hooks in `/hooks` if marked untrusted.
@@ -32,12 +32,12 @@ Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config instal
 ## Scenario 1A: Opted-Out Project Stays Quiet
 
 1. Pick/create a project without `project-progress/`.
-2. `npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs state set /path/to/repo --state opted-out`
+2. `npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs state set /path/to/repo --state opted-out`
 3. New Codex session in that repo, ask a normal multi-step request.
 
 **Expected:** `SessionStart` injects no initialization guidance; agent doesn't re-ask unless you invoke the skill or reset state; `project-progress/` stays absent.
 
-Reset after: `npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs state reset /path/to/repo`
+Reset after: `npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs state reset /path/to/repo`
 
 ## Scenario 2: Existing Project Without Progress Tracker
 
@@ -60,7 +60,7 @@ Reset after: `npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs state 
 ## Scenario 4: MCP Project Index
 
 ```bash
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs install-mcp --roots "C:/path/to/projects"
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs install-mcp --roots "C:/path/to/projects"
 ```
 
 Ask the agent: `Use the Breadcrumbs MCP tools to refresh projects, then list active and blocked projects.`
@@ -89,7 +89,7 @@ After `npm run build`, run the adapter directly with JSON input:
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-uninitialized","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 
 # Opted-out repo — expect no stdout
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-optout","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 ```
 
@@ -110,12 +110,12 @@ Ask the agent to do a small task.
 
 ```bash
 # Claude Code
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs uninstall
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs status
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs uninstall
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs status
 
 # Codex
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs uninstall -g codex
-npx --package=github:AndriiLavrekha/breadcrumbs breadcrumbs status -g codex
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs uninstall -g codex
+npx --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0-rc.1/andriilavrekha-breadcrumbs-0.9.0-rc.1.tgz breadcrumbs status -g codex
 ```
 
 **Expected:** managed bootstrap block and MCP config removed; Codex skill removed (Codex uninstall); project-local `project-progress/` folders untouched.

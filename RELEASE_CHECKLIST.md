@@ -2,6 +2,39 @@
 
 Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is green, and every check in [`MANUAL_TESTING.md`](MANUAL_TESTING.md) has a recorded result for Claude Code, Codex CLI, Antigravity and Hermes Agent.
 
+## Breadcrumbs v0.9.0-rc.1
+
+Windows checks used Claude Code 2.1.346, Codex CLI 0.177.3, Antigravity 1.5.29 and Hermes 0.23.4. The table distinguishes live model behavior from package and adapter checks. [Evidence and remaining checks](#candidate-evidence) apply to all partial results.
+
+| Check | Claude Code | Codex CLI | Antigravity | Hermes |
+| --- | --- | --- | --- | --- |
+| M1 version and tools | PASS | PASS | PARTIAL | PARTIAL |
+| M2 MCP read/update/read-back | PARTIAL | PASS | PARTIAL | PARTIAL |
+| M3 asks before init, opt-out | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M4 resume and record | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M5 progress stays private | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| H1 resume context | PARTIAL | PARTIAL | N/A | N/A |
+| H2 init prompt mid-session | PARTIAL | PARTIAL | N/A | N/A |
+| H3 edit reminder once | PARTIAL | PARTIAL | N/A | N/A |
+| H4 commit guard | PARTIAL | PARTIAL | N/A | N/A |
+| H5 stop reminder | PARTIAL | PARTIAL | N/A | N/A |
+| H6 read-only leaves no trace | PARTIAL | PARTIAL | N/A | N/A |
+| H7 leftover edits | PARTIAL | PARTIAL | N/A | N/A |
+| H8 interrupted session | PARTIAL | PARTIAL | N/A | N/A |
+| H9 checkpoint drift | PARTIAL | PARTIAL | N/A | N/A |
+| H10 compaction baseline | PARTIAL | N/A | N/A | N/A |
+| H11 hook trust | N/A | PARTIAL | N/A | N/A |
+| U1 upgrade keeps data | PASS | PASS | PARTIAL | PARTIAL |
+| U2 uninstall keeps data | PASS | PASS | PASS | PARTIAL |
+
+### Candidate evidence
+
+- Native Claude and Codex plugin installation reported `0.9.0-rc.1`. Both installed servers returned six tools, read and updated the synthetic project and refreshed its Markdown index. Claude reported `Not logged in` for the live prompt.
+- Codex completed five live MCP calls in a disposable fixture. Disk and index checks confirmed `Manual MCP check 0.9.0-rc.1` and the file contained `gate_tests: done`. A separate read-only session asked before initialization but could not perform its shell checks without interactive approval. Hook trust and the complete consent sequence require an interactive session.
+- Antigravity listed the candidate server as enabled. The headless client declined an MCP call requiring an interactive prompt. Hermes connected and reported `Tools discovered: 6`. The disposable profile had no model provider. Direct package calls covered the shared server, with live conversation checks still open.
+- The installed adapters emitted resume context, suppressed the opted-out prompt, emitted one edit reminder, denied commands that would stage restricted changes and allowed the README-only case. The [adapter suite](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.9.0-rc.1/tests/plugin/cc-adapter.test.ts) exercises the remaining hook scenarios. Direct adapter runs do not establish host dispatch, hook trust or model behavior.
+- The previous GitHub tarball installed the CLI-managed Claude and Codex integrations. The new installer upgraded both and each doctor check passed. The original fixture hash and opt-out survived uninstall. Both native plugins were removed. Antigravity and Hermes listed no remaining test server after removal. Hermes remote skill upgrade and removal remain unverified. The fixture and index hashes matched before and after cleanup.
+
 ## Breadcrumbs v0.8.1 patch release
 
 - [x] Hermes `mcp add` env-flag shape, npm 12+ `allow_git` and disabled-server detection fixed (#1, #2); parser hardened for titles and footers.

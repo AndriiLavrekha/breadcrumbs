@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { enqueueWrite, pathExists, readUtf8, writeTextAtomic } from "./fs-util.js";
-import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_ROOT, PACKAGE_SPEC } from "./package.js";
+import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_ROOT, PACKAGE_SPEC, releasePackage } from "./package.js";
 const BOOTSTRAP_START = "<!-- breadcrumbs:start -->";
 const BOOTSTRAP_END = "<!-- breadcrumbs:end -->";
 const CODEX_MCP_START = "# breadcrumbs:mcp:start";
@@ -35,28 +35,37 @@ Never create or overwrite \`project-progress/\` silently. Keep progress updates 
 If the user asks you to test Breadcrumbs itself, follow the self-test report format from the package documentation and clearly mark each scenario PASS, FAIL, PARTIAL, or NOT TESTED.
 ${BOOTSTRAP_END}`;
 }
-function mcpServerConfig(roots) {
+const OLD_SPEC = "github:AndriiLavrekha/breadcrumbs";
+// Accept an older generated block only when every other field still matches.
+function managedSpec(file, value) {
+    if (value === OLD_SPEC || value === PACKAGE_SPEC)
+        return value;
+    const version = typeof value === "string" && value.match(/\/download\/v(\d+\.\d+\.\d+(?:-[\w.-]+)?)\//)?.[1];
+    if (version && value === releasePackage(version))
+        return value;
+    return modified(file);
+}
+function mcpServerConfig(roots, spec = PACKAGE_SPEC) {
     return {
         type: "stdio",
         command: "npx",
-        args: ["-y", PACKAGE_SPEC, "mcp"],
+        args: ["-y", spec, "mcp"],
         env: {
             PROJECT_PROGRESS_ROOTS: roots,
-            npm_config_allow_git: "all"
+            ...(spec === OLD_SPEC ? { npm_config_allow_git: "all" } : {})
         }
     };
 }
-function codexMcpBlock(roots) {
+function codexMcpBlock(roots, spec = PACKAGE_SPEC) {
     return `${CODEX_MCP_START}
 [mcp_servers.${MCP_SERVER_NAME}]
 command = "npx"
-args = ["-y", "${PACKAGE_SPEC}", "mcp"]
+args = ["-y", "${spec}", "mcp"]
 startup_timeout_sec = 20
 
 [mcp_servers.${MCP_SERVER_NAME}.env]
 PROJECT_PROGRESS_ROOTS = ${JSON.stringify(roots)}
-npm_config_allow_git = "all"
-${CODEX_MCP_END}`;
+${spec === OLD_SPEC ? 'npm_config_allow_git = "all"\n' : ""}${CODEX_MCP_END}`;
 }
 function modified(file) {
     throw new Error(`${file}: modified or conflicting Breadcrumbs configuration. Back up your changes and reconcile the managed content before retrying.`);
@@ -80,11 +89,15 @@ function editBlock(file, raw, start, end, generated, remove) {
             const current = result.slice(first, last + close.length).replace(/\r\n/g, "\n");
             if (start === CODEX_MCP_START) {
                 const roots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
-                if (!roots || current !== codexMcpBlock(JSON.parse(roots)))
+                const spec = managedSpec(file, current.match(/^args = \["-y", "([^"]+)", "mcp"\]$/m)?.[1]);
+                if (!roots || current !== codexMcpBlock(JSON.parse(roots), spec))
                     modified(file);
             }
-            else if (current !== generated)
-                modified(file);
+            else {
+                const spec = managedSpec(file, current.match(/npx --package=(\S+) breadcrumbs init/)?.[1]);
+                if (current !== generated.replaceAll(PACKAGE_SPEC, () => spec))
+                    modified(file);
+            }
             if (!remove)
                 return before + block + after;
         }
@@ -118,7 +131,8 @@ function editServers(file, raw, roots, remove, legacyBootstrap) {
     if (MCP_SERVER_NAME in entries) {
         const current = entries[MCP_SERVER_NAME];
         const previousRoots = current?.env?.PROJECT_PROGRESS_ROOTS;
-        if (typeof previousRoots !== "string" || !isDeepStrictEqual(current, mcpServerConfig(previousRoots)))
+        const spec = managedSpec(file, current?.args?.[1]);
+        if (typeof previousRoots !== "string" || !isDeepStrictEqual(current, mcpServerConfig(previousRoots, spec)))
             modified(file);
     }
     else if (remove && !(LEGACY_MCP_SERVER_NAME in entries))

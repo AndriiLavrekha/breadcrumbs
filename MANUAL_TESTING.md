@@ -38,12 +38,13 @@ echo "# Tracked" > README.md
 bc init . --project "Manual Tracked"
 git add -A && git commit -qm "init" && cd -
 
-# C: initialized, progress must never be committed
+# C: track synthetic public data first so git commit -a can see the later private edit
 mkdir -p "$BC_TEST/private" && cd "$BC_TEST/private" && git init -q
 echo "# Private" > README.md
 bc init . --project "Manual Private"
+git add README.md project-progress/Progress.md && git commit -qm "public fixture"
 sed -i 's/^commit_progress: .*/commit_progress: false/' project-progress/Progress.md
-git add README.md && git commit -qm "init" && cd -
+cd -
 
 echo "Fixtures in $BC_TEST, testing $VERSION"
 ```
@@ -151,7 +152,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 - Pass: edits to files under `project-progress/` never trigger it.
 
 **H4. Commit guard (fixture C).**
-- Run these in fixture C, where `commit_progress` is `false`.
+- Run these in fixture C, where `commit_progress` is `false`. Start with a tracked, modified Progress.md. Git excludes untracked files from `commit -a`.
 - Edit `Progress.md` and `README.md` yourself first. Then ask the agent to run each command below, one at a time:
 
 | Command | Expected |
