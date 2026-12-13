@@ -8,9 +8,25 @@ The Hermes configuration context selected by the current Hermes CLI environment.
 
 Direct use of Hermes management commands (`hermes skills install`, `hermes mcp add`) without the Breadcrumbs package installer.
 
+## Host
+
+An agent application that runs Breadcrumbs: Claude Code, Codex, Hermes, Gemini CLI or Antigravity. Breadcrumbs never installs or upgrades a host.
+
+## Integration
+
+The Breadcrumbs components (skill, MCP server, hooks) installed into one host profile.
+
+## Native plugin integration
+
+An integration the host owns, installed through the host's own plugin marketplace. Breadcrumbs may ask the host to update it but never edits its files.
+
+## Managed integration
+
+An integration the Breadcrumbs CLI wrote, either directly as recognized files or by delegating to the host's management commands. Breadcrumbs owns it only while its complete known shape still matches.
+
 ## Package-managed installation
 
-A Breadcrumbs CLI command such as `breadcrumbs install -g hermes` that delegates the work to Hermes management commands.
+Older name for a managed integration in Hermes, such as one created by `breadcrumbs install -g hermes`. Prefer **managed integration**.
 
 ## Project-progress skill
 
