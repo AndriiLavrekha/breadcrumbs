@@ -19,6 +19,7 @@ describe("offline npm distribution", () => {
       const [packed] = JSON.parse(execSync("npm pack --ignore-scripts --json", {
         env: { ...env, npm_config_pack_destination: dir }, encoding: "utf8", timeout: 15000
       }));
+      expect(packed.filename).toBe(`andriilavrekha-breadcrumbs-${pkg.version}.tgz`);
       const files = packed.files.map(({ path }: { path: string }) => path);
       for (const component of [
         ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "commands/init.md",
@@ -51,6 +52,10 @@ describe("offline npm distribution", () => {
       expect(run(["install", "-g", "codex", "--roots", project, "--verify"])).toContain("doctor_ok: true");
       expect(run(["status", "-g", "codex"])).toContain("mcp_configured: true");
       run(["init", project, "--project", "ReleaseFixture"]);
+      const handshake = request("initialize", {
+        protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "release-test", version: "1" }
+      });
+      expect(handshake.serverInfo).toMatchObject({ name: "breadcrumbs", version: pkg.version });
       const tools = request("tools/list").tools.map(({ name }: { name: string }) => name).sort();
       expect(tools).toHaveLength(6);
       expect(tools).toEqual(toolDefinitions.map(({ name }) => name).sort());

@@ -2,6 +2,30 @@
 
 Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is green, and every check in [`MANUAL_TESTING.md`](MANUAL_TESTING.md) has a recorded result for Claude Code, Codex CLI, Antigravity and Hermes Agent.
 
+## Breadcrumbs v0.9.0 stable
+
+The runtime, hooks and shared skill match v0.9.0-rc.2. The package, both lockfile entries, Claude plugin and marketplace, and Codex plugin carry `0.9.0`. The current download examples use the stable asset. The checks below distinguish direct adapter tests from interactive host behavior.
+
+| Check | Claude Code | Codex CLI | Antigravity | Hermes |
+| --- | --- | --- | --- | --- |
+| M1 version and tools | PASS | PASS | PARTIAL | PARTIAL |
+| M2 MCP read, update and read-back | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M3 consent and opt-out | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M4 resume and record | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M5 private progress | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| H1–H9 session, edit, commit, stop and drift hooks | PARTIAL | PARTIAL | N/A | N/A |
+| H10 compaction baseline | PARTIAL | N/A | N/A | N/A |
+| H11 hook trust | N/A | PARTIAL | N/A | N/A |
+| U1 upgrade keeps data | PASS | PASS | PARTIAL | PARTIAL |
+| U2 uninstall keeps data | PASS | PASS | PASS | PARTIAL |
+
+### Stable verification evidence
+
+- Claude Code 2.1.346 and Codex CLI 0.177.3 installed the local v0.9.0 plugins in disposable Windows profiles. Each installed server reported the stable version, returned six tools, and passed refresh, read, update, gate, read-back and index checks. Direct adapter checks verified resume context, opt-out, one edit reminder, restricted commits and a read-only stop.
+- Antigravity 1.5.30 listed the enabled server pointing at the extracted v0.9.0 artifact. Hermes 0.23.4 connected to that server and found six tools. The installer generated the v0.9.0 skill and archive URLs. These checks cover local artifacts before the public links exist.
+- Both CLI-managed upgrades from the public RC2 archive passed doctor. Uninstall preserved the progress file and index hashes and the saved opt-out. The temporary Antigravity and Hermes server entries were removed.
+- Interactive model conversations and native hook trust were not repeated for stable. For the partial checks, see the [shared adapter tests](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.9.0/tests/plugin/cc-adapter.test.ts), [packed server tests](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.9.0/tests/plugin/distribution.test.ts) and [earlier host checks](#candidate-evidence).
+
 ## Breadcrumbs v0.9.0-rc.2
 
 The [RC1 matrix](#breadcrumbs-v090-rc1) below covers the shared runtime. RC2 changes the CLI-managed server environment, the Hermes list parser, and the install examples. Host checks that were partial remain partial until repeated in interactive sessions.
