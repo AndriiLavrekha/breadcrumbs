@@ -204,8 +204,8 @@ Only the `state.json` replacement is atomic. Other processes may see skill copie
 
 With the local runtime healthy, run each enrolled host operation independently:
 
-- Claude Code native: `claude plugin marketplace update` then `claude plugin update breadcrumbs@breadcrumbs`.
-- Codex native: `codex plugin marketplace upgrade breadcrumbs`, then the install or update step the capability matrix proves.
+- Claude Code native: `claude plugin marketplace update breadcrumbs` then `claude plugin update breadcrumbs@breadcrumbs`. The plugin update alone does nothing until the marketplace is refreshed. Claude Code reports "Restart to apply changes".
+- Codex native: `codex plugin marketplace upgrade breadcrumbs`. This alone replaces the installed plugin cache with the new version; `codex plugin add` afterwards is a no-op.
 - Hermes managed: re-register the tagged skill and MCP command through Hermes commands, with collision preflight, reconnect test and cleanup of components created by this run ([ADR 0012](../../adr/0012-best-effort-transactional-install.md)).
 
 Check each host's state after its command. An interrupted command may have succeeded; inspect before retrying. Record every outcome in `state.json`. A failure here does not roll back the runtime. A second `update` retries only outstanding integrations. Never report that every host updated when one is behind, and name every host needing a restart or hook trust.
@@ -254,8 +254,8 @@ Reuse [CLI dispatch](../../../src/cli.ts), [managed file edits](../../../src/fil
 
 | Item | Blocks | Proof |
 | --- | --- | --- |
-| Claude Code honors a ref in a marketplace source (for example git URL `#stable`) | Claiming Claude Code native updates track stable | Disposable profile: add marketplace at `stable`, move `main` ahead, update, confirm the installed version stays on stable. Until proven, Claude Code native stays on the default branch and `update` reports that. |
-| Codex marketplace at `--ref stable` plus plugin update picks up a new stable release | Automatic Codex native updates | Same procedure with Codex 0.177.3 or the minimum supported version. |
+| Marketplace refs in Claude Code and Codex | — | **Proven 2026-12-13** (Claude Code 2.1.346, Codex 0.177.3, isolated `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). Pinning the real repo to `v0.8.1` installed 0.8.1 while `main` was 0.9.0, and refresh plus update kept it. With a local smart-HTTP repo, both hosts installed `stable` (1.0.0) over `main` (2.0.0); after `stable` moved to 1.1.0 and `main` to 3.0.0, the refresh commands in step 4 installed 1.1.0. Claude Code stores the ref as `{"url", "ref"}` and accepts `https://…git#stable`, not `file://`. Codex stores `ref` in `config.toml`. |
+| Minimum supported host versions | Documenting support | Repeat the ref procedure on the oldest Claude Code and Codex versions to be claimed. |
 | Host capability matrix | Phase 2 onward | Per host: discovery, version reporting, update, restart and hook-trust signals, rollback limits. |
 | Hermes replacement and recovery | Hermes managed updates | Disposable profile: replace, reconnect, fail midway, recover to the prior release. |
 | macOS manual run | Claiming macOS support | Packed release through the phase 5 scenarios, recorded in `RELEASE_CHECKLIST.md`. |

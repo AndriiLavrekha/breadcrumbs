@@ -20,6 +20,6 @@ Use a `stable` branch. The release process fast-forwards it to the stable tag af
 
 ## Consequences
 
-- Before Claude Code is marked as supported, prove that it honors a ref in a marketplace source (for example a git URL with `#stable`). Until then, Claude native installs remain on the default branch and the updater reports that.
+- Verified on 2026-12-13 with Claude Code 2.1.346 and Codex 0.177.3: both pin a marketplace to a ref (`https://github.com/AndriiLavrekha/breadcrumbs.git#stable`, `codex plugin marketplace add AndriiLavrekha/breadcrumbs --ref stable`) and follow that branch when it moves, ignoring newer commits on `main`.
 - Migration offers a one-time marketplace re-add with the `stable` ref. It never re-adds the marketplace silently.
 - The release checklist gains a step to fast-forward `stable` and verify it.
