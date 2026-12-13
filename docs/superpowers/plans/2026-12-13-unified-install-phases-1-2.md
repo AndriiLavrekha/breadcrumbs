@@ -48,12 +48,12 @@
 **Interfaces:**
 - Produces: the exact offline file signals Task 6 reads (Claude `installed_plugins.json` version field; Codex `config.toml` plugin table and cache directory name).
 
-- [ ] **Step 1: Set up disposable homes.** Use a scratch directory outside `%TEMP%` for `CODEX_HOME` (Codex refuses helper binaries under the system temp dir), plus a separate `CLAUDE_CONFIG_DIR`. Never use the real profiles.
-- [ ] **Step 2: Install the native plugin in each.** Use `claude plugin marketplace add https://github.com/AndriiLavrekha/breadcrumbs.git#v0.8.1` then `claude plugin install breadcrumbs@breadcrumbs`. Use `codex plugin marketplace add AndriiLavrekha/breadcrumbs --ref v0.8.1` then `codex plugin add breadcrumbs@breadcrumbs`.
-- [ ] **Step 3: Record the offline signals.** For each host, record the file and key that prove "installed", "enabled" and "version" without running the host CLI. Expected: Claude `plugins/installed_plugins.json` → `plugins["breadcrumbs@breadcrumbs"][].version` and `installPath`; Codex `config.toml` `[plugins."breadcrumbs@breadcrumbs"] enabled = true` and `plugins/cache/breadcrumbs/breadcrumbs/<version>/`.
+- [x] **Step 1: Set up disposable homes.** Use a scratch directory outside `%TEMP%` for `CODEX_HOME` (Codex refuses helper binaries under the system temp dir), plus a separate `CLAUDE_CONFIG_DIR`. Never use the real profiles.
+- [x] **Step 2: Install the native plugin in each.** Use `claude plugin marketplace add https://github.com/AndriiLavrekha/breadcrumbs.git#v0.8.1` then `claude plugin install breadcrumbs@breadcrumbs`. Use `codex plugin marketplace add AndriiLavrekha/breadcrumbs --ref v0.8.1` then `codex plugin add breadcrumbs@breadcrumbs`.
+- [x] **Step 3: Record the offline signals.** For each host, record the file and key that prove "installed", "enabled" and "version" without running the host CLI. Expected: Claude `plugins/installed_plugins.json` → `plugins["breadcrumbs@breadcrumbs"][].version` and `installPath`; Codex `config.toml` `[plugins."breadcrumbs@breadcrumbs"] enabled = true` and `plugins/cache/breadcrumbs/breadcrumbs/<version>/`.
 - [ ] **Step 4: Record the restart and hook-trust signals.** Repin to `v0.9.0`, run the refresh commands from spec step 4, and record the exact restart text each host prints. Start one session per host and record whether it asks to trust hooks again.
-- [ ] **Step 5: Write `docs/host-capabilities.md`.** Make a table with columns host | action | automatic, needs confirmation, or manual | command | evidence (version tested, date). Update the spec's Evidence table to point at it. State the rule that the minimum supported version is the oldest version tested here.
-- [ ] **Step 6: Commit** — `docs: record native plugin capability matrix`
+- [x] **Step 5: Write `docs/host-capabilities.md`.** Make a table with columns host | action | automatic, needs confirmation, or manual | command | evidence (version tested, date). Update the spec's Evidence table to point at it. State the rule that the minimum supported version is the oldest version tested here.
+- [x] **Step 6: Commit** — `docs: record native plugin capability matrix`
 
 ### Task 2: Hermes launcher-shaped registration spike
 

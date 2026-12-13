@@ -255,8 +255,8 @@ Reuse [CLI dispatch](../../../src/cli.ts), [managed file edits](../../../src/fil
 | Item | Blocks | Proof |
 | --- | --- | --- |
 | Marketplace refs in Claude Code and Codex | — | **Proven 2026-12-13** (Claude Code 2.1.346, Codex 0.177.3, isolated `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). Pinning the real repo to `v0.8.1` installed 0.8.1 while `main` was 0.9.0, and refresh plus update kept it. With a local smart-HTTP repo, both hosts installed `stable` (1.0.0) over `main` (2.0.0); after `stable` moved to 1.1.0 and `main` to 3.0.0, the refresh commands in step 4 installed 1.1.0. Claude Code stores the ref as `{"url", "ref"}` and accepts `https://…git#stable`, not `file://`. Codex stores `ref` in `config.toml`. |
-| Minimum supported host versions | Documenting support | Repeat the ref procedure on the oldest Claude Code and Codex versions to be claimed. |
-| Host capability matrix | Phase 2 onward | Per host: discovery, version reporting, update, restart and hook-trust signals, rollback limits. |
+| Minimum supported host versions | Documenting support | See [tested versions](../../host-capabilities.md). Repeat the procedure before claiming older versions. |
+| Host capability matrix | Phase 2 onward | [Windows evidence](../../host-capabilities.md) covers discovery, versions, refresh, restart messages and removal risks. Hook trust and rollback remain unverified. |
 | Hermes replacement and recovery | Hermes managed updates | Disposable profile: replace, reconnect, fail midway, recover to the prior release. |
 | macOS manual run | Claiming macOS support | Packed release through the phase 5 scenarios, recorded in `RELEASE_CHECKLIST.md`. |
 
