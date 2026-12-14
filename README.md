@@ -212,7 +212,7 @@ codex plugin marketplace add AndriiLavrekha/breadcrumbs
 codex plugin add breadcrumbs@breadcrumbs
 ```
 
-For a CLI-managed Hermes install, run `breadcrumbs uninstall -g hermes` before `breadcrumbs install -g hermes`; the new uninstaller recognizes both old and new managed names. Manual Claude/Codex CLI reinstalls replace old owned configuration blocks and server keys with the new identity. Restart the agent after switching plugins, and avoid enabling both plugin identities at once.
+For a CLI-managed Hermes install, run `breadcrumbs uninstall -g hermes` before `breadcrumbs install -g hermes`. The uninstaller recognizes both old and new managed names. For Claude Code and Codex, CLI install and uninstall stop if they encounter pre-v0.8 `awesome-progress-tracker` configuration. Back up the files, preserve your custom settings, and manually remove the legacy instruction blocks, MCP server entries and Codex skill before retrying. Keep your project progress and opt-out data. Restart the agent after switching plugins, and avoid enabling both plugin identities at once.
 
 When switching a global install to a new npm package identity, first check which package owns the old commands:
 

@@ -208,6 +208,8 @@
 - [x] **Step 5: Run** `npm test` and `npm run typecheck`. Expected: all PASS.
 - [x] **Step 6: Run `npm run build` and commit** — `feat: point managed integrations at the Breadcrumbs launcher`
 
+- [x] **Manual migration decision (2026-12-14).** Refuse pre-v0.8 `awesome-progress-tracker` blocks, MCP entries and Codex skills on Claude Code and Codex install or uninstall. Preserve legacy files and project data byte-for-byte, direct the user to migrate manually, and retain support for released Breadcrumbs templates and existing Hermes behavior.
+
 ### Task 6: Host detection and install plan
 
 **Files:**

@@ -92,6 +92,9 @@ ${CODEX_MCP_END}`;
 function modified(file) {
     throw new Error(`${file}: modified or conflicting Breadcrumbs configuration. Back up your changes and reconcile the managed content before retrying.`);
 }
+function legacyConflict(file) {
+    throw new Error(`${file}: modified or conflicting awesome-progress-tracker configuration. Back up this file and manually migrate the legacy content before retrying.`);
+}
 function parseSetting(file, value) {
     try {
         const parsed = JSON.parse(value);
@@ -107,49 +110,48 @@ function editBlock(file, raw, agent, roots, launch, remove) {
     const [start, end] = roots === undefined ? [BOOTSTRAP_START, BOOTSTRAP_END] : [CODEX_MCP_START, CODEX_MCP_END];
     const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
     const block = (previous) => (roots ? codexMcpBlock(roots(previous), launch) : bootstrapBlock(agent, launch)).replace(/\n/g, eol);
-    let result = raw;
-    for (const [open, close] of [[start, end], LEGACY_MARKERS[start]]) {
-        const first = result.indexOf(open);
-        const last = result.indexOf(close);
-        if (first < 0 && last < 0)
-            continue;
-        if (first < 0 || last < first || result.lastIndexOf(open) !== first || result.lastIndexOf(close) !== last)
+    if (LEGACY_MARKERS[start].some((marker) => raw.includes(marker)) ||
+        (start === CODEX_MCP_START && /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*["']?awesome-progress-tracker["']?\s*[.\]]/m.test(raw))) {
+        legacyConflict(file);
+    }
+    const first = raw.indexOf(start);
+    const last = raw.indexOf(end);
+    if (first >= 0 || last >= 0) {
+        if (first < 0 || last < first || raw.lastIndexOf(start) !== first || raw.lastIndexOf(end) !== last)
             modified(file);
-        const before = result.slice(0, first);
-        const after = result.slice(last + close.length);
+        const before = raw.slice(0, first);
+        const after = raw.slice(last + end.length);
         if ((before && !before.endsWith("\n")) || (after && !/^\r?\n/.test(after)))
             modified(file);
-        if (open === start) {
-            const current = result.slice(first, last + close.length).replace(/\r\n/g, "\n");
-            let previous;
-            if (start === CODEX_MCP_START) {
-                const previousRoots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
-                const launcher = current.match(/^args = \[("(?:[^"\\]|\\.)*"), "mcp"\]$/m)?.[1];
-                const spec = managedSpec(file, launcher ? parseSetting(file, launcher)
-                    : current.match(/^args = \["-y", "([^"]+)", "mcp"\]$/m)?.[1]);
-                if (!previousRoots)
-                    modified(file);
-                previous = parseSetting(file, previousRoots);
-                if (current !== codexMcpBlock(previous, spec))
-                    modified(file);
-            }
-            else {
-                const spec = managedSpec(file, current.match(/node "(.+?)" init \. --project/)?.[1]
-                    ?? current.match(/npx (?:--allow-remote=root )?--package=(\S+) breadcrumbs init/)?.[1]);
-                if (current !== bootstrapBlock(agent, spec))
-                    modified(file);
-            }
-            if (!remove)
-                return before + block(previous) + after;
+        const current = raw.slice(first, last + end.length).replace(/\r\n/g, "\n");
+        let previous;
+        if (start === CODEX_MCP_START) {
+            const previousRoots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
+            const launcher = current.match(/^args = \[("(?:[^"\\]|\\.)*"), "mcp"\]$/m)?.[1];
+            const spec = managedSpec(file, launcher ? parseSetting(file, launcher)
+                : current.match(/^args = \["-y", "([^"]+)", "mcp"\]$/m)?.[1]);
+            if (!previousRoots)
+                modified(file);
+            previous = parseSetting(file, previousRoots);
+            if (current !== codexMcpBlock(previous, spec))
+                modified(file);
         }
-        result = before.replace(/(\r?\n)\r?\n$/, "$1") + after.replace(/^\r?\n/, "");
+        else {
+            const spec = managedSpec(file, current.match(/node "(.+?)" init \. --project/)?.[1]
+                ?? current.match(/npx (?:--allow-remote=root )?--package=(\S+) breadcrumbs init/)?.[1]);
+            if (current !== bootstrapBlock(agent, spec))
+                modified(file);
+        }
+        if (!remove)
+            return before + block(previous) + after;
+        return before.replace(/(\r?\n)\r?\n$/, "$1") + after.replace(/^\r?\n/, "");
     }
     if (remove)
-        return result;
-    if (start === CODEX_MCP_START && /^\s*\[\s*mcp_servers\s*\.\s*["']?breadcrumbs["']?\s*[.\]]/m.test(result))
+        return raw;
+    if (start === CODEX_MCP_START && /^\s*\[\s*mcp_servers\s*\.\s*["']?breadcrumbs["']?\s*[.\]]/m.test(raw))
         modified(file);
-    const separator = !result ? "" : result.endsWith("\n") ? eol : eol + eol;
-    return result + separator + block() + eol;
+    const separator = !raw ? "" : raw.endsWith("\n") ? eol : eol + eol;
+    return raw + separator + block() + eol;
 }
 function jsonObject(file, text) {
     const parsed = text.trim() ? JSON.parse(text.replace(/^\uFEFF/, "")) : {};
@@ -157,18 +159,14 @@ function jsonObject(file, text) {
         throw new Error(`${file} must contain a JSON object`);
     return parsed;
 }
-function editServers(file, raw, roots, launch, remove, legacyBootstrap) {
+function editServers(file, raw, roots, launch, remove) {
     const config = jsonObject(file, raw);
     const servers = config.mcpServers === undefined ? {} : config.mcpServers;
     if (!servers || typeof servers !== "object" || Array.isArray(servers))
         throw new Error(`${file}: mcpServers must be a JSON object`);
     const entries = servers;
-    if (LEGACY_MCP_SERVER_NAME in entries && !legacyBootstrap) {
-        const legacy = entries[LEGACY_MCP_SERVER_NAME];
-        if (legacy?.command !== "npx" || !Array.isArray(legacy.args) ||
-            !legacy.args.some((arg) => /^github:AndriiLavrekha\/(awesome-progress-tracker|breadcrumbs)$/.test(arg)))
-            modified(file);
-    }
+    if (LEGACY_MCP_SERVER_NAME in entries)
+        legacyConflict(file);
     let previousRoots;
     if (MCP_SERVER_NAME in entries) {
         const current = entries[MCP_SERVER_NAME];
@@ -178,13 +176,12 @@ function editServers(file, raw, roots, launch, remove, legacyBootstrap) {
             !isDeepStrictEqual(current, mcpServerConfig(previousRoots, spec)))
             modified(file);
     }
-    else if (remove && !(LEGACY_MCP_SERVER_NAME in entries))
+    else if (remove)
         return raw;
     if (remove)
         delete entries[MCP_SERVER_NAME];
     else
         entries[MCP_SERVER_NAME] = mcpServerConfig(roots(previousRoots), launch);
-    delete entries[LEGACY_MCP_SERVER_NAME];
     config.mcpServers = entries;
     return JSON.stringify(config, null, 2) + "\n";
 }
@@ -255,15 +252,15 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
     const selectRoots = (previous) => options.scope === "project" ? roots : options.roots ?? previous ?? roots;
     return enqueueWrite(mcpConfig, async () => {
         const edits = [];
-        let legacyBootstrap = false;
         if (!options.mcpOnly && options.scope !== "project") {
             const before = await snapshot(bootstrap);
-            legacyBootstrap = !!before?.includes(LEGACY_MARKERS[BOOTSTRAP_START][0]);
             if (!remove || before !== undefined) {
                 const after = editBlock(bootstrap, before ?? "", agent, undefined, launch, remove);
                 edits.push({ file: bootstrap, before, after });
             }
             if (agent === "codex") {
+                if (await snapshot(legacySkill) !== undefined)
+                    legacyConflict(legacySkill);
                 const current = await snapshot(skill);
                 const skillPath = path.join("skills", "breadcrumbs", "SKILL.md");
                 const installed = await readUtf8(path.join(options.skillSource ?? PACKAGE_ROOT, skillPath));
@@ -282,19 +279,13 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
                         modified(skill);
                 }
                 edits.push({ file: skill, before: current, after: remove ? undefined : installed });
-                const legacy = await snapshot(legacySkill);
-                if (legacy !== undefined) {
-                    if (!/^name: (?:project-progress|awesome-progress-tracker)\s*$/m.test(legacy))
-                        modified(legacySkill);
-                    edits.push({ file: legacySkill, before: legacy });
-                }
             }
         }
         const before = await snapshot(mcpConfig);
         if (!remove || before !== undefined) {
             const after = agent === "codex" && options.scope !== "project"
                 ? editBlock(mcpConfig, before ?? "", agent, selectRoots, launch, remove)
-                : editServers(mcpConfig, before ?? "", selectRoots, launch, remove, legacyBootstrap);
+                : editServers(mcpConfig, before ?? "", selectRoots, launch, remove);
             edits.push({ file: mcpConfig, before, after });
         }
         await applyPlan(edits);

@@ -22,7 +22,7 @@ import {
 } from "../../src/cli.js";
 import { homePaths } from "../../src/install-home.js";
 import { readProjectIndex } from "../../src/mcp/index.js";
-import { readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
+import { projectStatePath, readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 
@@ -382,7 +382,7 @@ describe("npm CLI", () => {
     expect(calls.slice(2)).toEqual([["mcp", "remove", "awesome-progress-tracker"], ["skills", "uninstall", "project-progress"]]);
   });
 
-  it.each(["claude", "codex"] as const)("updates a legacy %s installation without duplicate configuration or data loss", async (agent) => {
+  it.each(["claude", "codex"] as const)("refuses a legacy %s installation and preserves all files for manual migration", async (agent) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-upgrade-"));
     const project = path.join(home, "project");
     const progressPath = path.join(project, "project-progress", "Progress.md");
@@ -396,6 +396,7 @@ describe("npm CLI", () => {
     await fs.writeFile(progressPath, "Existing project progress, do not overwrite.\n");
     await setProjectTrackingState(project, "opted-out", { homeDir: home });
     const configPath = agent === "claude" ? path.join(home, ".claude.json") : path.join(home, ".codex", "config.toml");
+    const files = [memory, configPath, progressPath, projectStatePath({ homeDir: home })];
     if (agent === "claude") {
       await fs.writeFile(configPath, JSON.stringify({ mcpServers: {
         unrelated: { command: "keep-me" },
@@ -406,33 +407,20 @@ describe("npm CLI", () => {
       const skill = path.join(home, ".codex", "skills", "awesome-progress-tracker", "SKILL.md");
       await fs.mkdir(path.dirname(skill), { recursive: true });
       await fs.writeFile(skill, "name: project-progress\nLegacy skill.\n");
+      files.push(skill);
     }
     if (agent === "codex") {
       expect(await readStatus({ agent, homeDir: home, cwd: project })).toMatchObject({ skillInstalled: true });
     }
-    for (let i = 0; i < 2; i++) await installAgent({ agent, homeDir: home, cwd: project });
-    const markdown = await fs.readFile(memory, "utf-8");
-    expect(markdown).not.toContain(start);
-    expect(markdown.split("<!-- breadcrumbs:start -->")).toHaveLength(2);
-    expect(markdown).toContain("## Breadcrumbs");
-    expect(markdown).not.toContain("Legacy instructions.");
-    expect(markdown).toContain(userText);
-    if (agent === "codex") {
-      await expect(fs.stat(path.join(home, ".codex", "skills", "awesome-progress-tracker", "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await fs.readFile(path.join(home, ".codex", "skills", "breadcrumbs", "SKILL.md"), "utf-8")).toContain("name: breadcrumbs");
+    const snapshot = () => Promise.all(files.map((file) => fs.readFile(file)));
+    const original = await snapshot();
+    const options = { agent, homeDir: home, cwd: project };
+    for (const change of [installAgent, uninstallAgent]) {
+      await expect(change(options)).rejects.toThrow(/modified.*awesome-progress-tracker.*manual/i);
+      expect(await snapshot()).toEqual(original);
+      expect((await readProjectTrackingState(project, { homeDir: home })).state).toBe("opted-out");
+      await expect(fs.stat(path.join(home, ".codex", "skills", "breadcrumbs", "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
     }
-    expect(await readStatus({ agent, homeDir: home, cwd: project })).toMatchObject({ bootstrapInstalled: true, mcpConfigured: true, projectInitialized: true });
-    const config = await fs.readFile(configPath, "utf-8");
-    expect(config).toContain("keep-me");
-    expect(config).not.toContain("old-command");
-    if (agent === "codex") expect(config.split("[mcp_servers.breadcrumbs]")).toHaveLength(2);
-    else expect(Object.keys(JSON.parse(config).mcpServers)).toEqual(["unrelated", "breadcrumbs"]);
-    await uninstallAgent({ agent, homeDir: home });
-    expect(await fs.readFile(memory, "utf-8")).toBe(`${userText}\n`);
-    expect(await fs.readFile(configPath, "utf-8")).toContain("keep-me");
-    expect(await fs.readFile(configPath, "utf-8")).not.toContain("awesome-progress-tracker");
-    expect(await fs.readFile(progressPath, "utf-8")).toBe("Existing project progress, do not overwrite.\n");
-    expect((await readProjectTrackingState(project, { homeDir: home })).state).toBe("opted-out");
     await fs.rm(home, { recursive: true, force: true });
   });
 

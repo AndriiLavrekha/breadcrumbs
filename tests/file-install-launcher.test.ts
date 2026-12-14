@@ -115,6 +115,28 @@ describe("managed launcher", () => {
     expect(await fs.readFile(file, "utf8")).toBe(content);
   });
 
+  it.each([
+    [".claude/CLAUDE.md", "<!-- awesome-progress-tracker:start -->\ncustom\n<!-- awesome-progress-tracker:end -->"],
+    [".codex/AGENTS.md", "<!-- awesome-progress-tracker:end -->"],
+    [".claude.json", JSON.stringify({ mcpServers: { "awesome-progress-tracker": {
+      command: "npx", args: ["-y", "github:AndriiLavrekha/awesome-progress-tracker", "mcp"]
+    } } })],
+    [".codex/config.toml", "# awesome-progress-tracker:mcp:start\ncustom\n# awesome-progress-tracker:mcp:end"],
+    [".codex/config.toml", "[mcp_servers.awesome-progress-tracker]\ncommand = \"old-command\""],
+    [".codex/config.toml", "[ 'mcp_servers' . 'awesome-progress-tracker' . env ]\nCUSTOM = 'yes'"],
+    [".codex/skills/awesome-progress-tracker/SKILL.md", "name: project-progress\ncustom"]
+  ])("leaves an isolated legacy component in %s for manual migration", async (name, content) => {
+    const file = path.join(homeDir, name);
+    const agent = name.startsWith(".codex") ? "codex" as const : "claude" as const;
+    const options = { homeDir, agent, launcher };
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content);
+    for (const change of [installAgent, uninstallAgent]) {
+      await expect(change(options)).rejects.toThrow(/modified.*awesome-progress-tracker.*manual/i);
+      expect(await fs.readFile(file, "utf8")).toBe(content);
+    }
+  });
+
   it("keeps project scope independent of the installation home", async () => {
     await installAgent({ homeDir, cwd: homeDir, roots, scope: "project" });
     const config = JSON.parse(await fs.readFile(path.join(homeDir, ".mcp.json"), "utf8"));
