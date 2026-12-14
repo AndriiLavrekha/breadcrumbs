@@ -34,22 +34,27 @@ The command wrapper prevented interactive startup, so both hosts were launched d
 
 ## Hermes registration and replacement
 
-Windows, 2026-12-14. The disposable Hermes executable reported `Hermes Agent vunknown (2026.9.24)` with Python 3.14.9. Package metadata said `0.0.0`, so this run establishes no minimum Hermes version. SHA-256 prefixes for the tested CLI files were `c67de19431b9d7ee` for `mcp_config.py` and `1ae57ae896fc5d27` for `skills_config.py`.
+Windows, 2026-12-14. The disposable Hermes executable reported `Hermes Agent vunknown (2026.9.24)` with Python 3.14.9. Package metadata said `0.0.0`. This run could not confirm the expected Hermes 0.23.4 from the [release checklist](../RELEASE_CHECKLIST.md) or establish a minimum supported version. SHA-256 prefixes for the tested CLI files were `c67de19431b9d7ee` for `mcp_config.py` and `1ae57ae896fc5d27` for `skills_config.py`.
 
 Scenario 9 used a fresh `HERMES_HOME` outside system temp. We extracted the local `npm pack` archive for Breadcrumbs 0.9.0 into `<scratch>\dir with spaces\package`. The command below exercises the proposed argument shape using the packed CLI. The launcher itself was not tested.
 
 ```text
-hermes mcp add breadcrumbs --command node --env PROJECT_PROGRESS_ROOTS=<scratch> --args "<scratch>\dir with spaces\package\dist\src\cli.js" mcp
+hermes mcp add breadcrumbs --command node --env "PROJECT_PROGRESS_ROOTS=<scratch>" --args "<scratch>\dir with spaces\package\dist\src\cli.js" mcp
 ```
 
-| Action | Result |
-| --- | --- |
-| Add and test after setup | Confirming tool enablement saved 6/6 tools. `hermes mcp test breadcrumbs` connected and discovered six tools (exit 0). |
-| Inspect with `hermes mcp list` | The row showed `breadcrumbs`, transport `node C:\Users\Andri\orca\...`, tools `all` and status `enabled` or `disabled`. The truncated path and missing final argument prevent verifying ownership from this output alone. |
-| Repeat add | One `y` answered the overwrite prompt, then Hermes cancelled at tool enablement and exited 0. Two affirmative answers saved 6/6 tools. The existing installer supplies one answer for a fresh add. |
-| Remove and add | Confirming `hermes mcp remove breadcrumbs` removed the entry and reported OAuth token cleanup. A fresh add with one confirmation passed the six-tool test. |
-| Replace skill | After installing v0.9.0, `hermes skills install https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v0.8.1/skills/breadcrumbs/SKILL.md --name breadcrumbs --yes` exited 0 with an already-installed warning and suggested `--force` (untested). Confirming `hermes skills uninstall breadcrumbs` and repeating the install succeeded. `hermes skills list --source hub` showed the skill enabled. |
+| Action | Interaction | Result |
+| --- | --- | --- |
+| Detect with `hermes --version` | Automatic | In a fresh profile the installed launcher exited 1 with <code>hermes: no dependency environment is committed for this install; run `hermes pm repair`</code>. A version-only probe can miss an installed CLI before runtime setup. |
+| Add after setup | Needs confirmation | Confirming tool enablement saved 6/6 tools. |
+| Test with `hermes mcp test breadcrumbs` | Automatic | Connected and discovered six tools (exit 0). |
+| Inspect with `hermes mcp list` | Automatic | The row showed `breadcrumbs`, transport `node C:\Users\Andri\orca\...`, tools `all` and status `enabled` or `disabled`. The truncated path and missing final argument prevent verifying ownership from this output alone. |
+| Repeat add | Needs confirmation | One `y` answered the overwrite prompt, then Hermes cancelled at tool enablement and exited 0. Two affirmative answers saved 6/6 tools. The existing installer supplies one answer for a fresh add. |
+| Remove and add | Needs confirmation | Confirming `hermes mcp remove breadcrumbs` removed the entry and reported OAuth token cleanup. A fresh add with one confirmation passed the six-tool test. |
+| Install tagged skill | Automatic | `hermes skills install https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v0.9.0/skills/breadcrumbs/SKILL.md --name breadcrumbs --yes` installed v0.9.0. |
+| Repeat skill install with v0.8.1 | Automatic | Exited 0 with an already-installed warning and suggested `--force` (untested). |
+| Uninstall skill | Needs confirmation | Confirming `hermes skills uninstall breadcrumbs` removed the skill. |
+| Reinstall v0.8.1 and inspect | Automatic | The same v0.8.1 install succeeded after removal. `hermes skills list --source hub` showed the skill enabled. |
 
-The installed launcher initially reported no dependency environment on `--version`. The first add prepared a runtime and discovered six tools, then cancelled without input. The test found no server. After approval review blocked a launcher retry, the remaining checks used the disposable virtual environment directly with home and AppData paths redirected to scratch.
+The first add prepared a runtime and discovered six tools, then cancelled without input. The test found no server. After approval review blocked a launcher retry, the remaining checks used the disposable virtual environment directly with home and AppData paths redirected to scratch.
 
 During further runtime setup the first confirmed add timed out after 40 seconds. The same `y` answered “Save config anyway?” and saved a disabled server (exit 0). A worker reported an I/O error and the first test timed out (exit 1). Hermes also warned about out-of-sync dependencies. The successful checks above followed setup. Exit status alone cannot confirm registration. The disposable files were removed.
