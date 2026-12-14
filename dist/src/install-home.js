@@ -25,13 +25,29 @@ export function homePaths(root) {
         release: (version) => path.join(versions, version)
     };
 }
+function validIntegration(value) {
+    if (!value || typeof value !== "object")
+        return false;
+    const entry = value;
+    const verified = entry.lastVerified;
+    return typeof entry.host === "string" && ["claude", "codex", "hermes"].includes(entry.host) &&
+        typeof entry.profile === "string" && entry.scope === "user" &&
+        typeof entry.component === "string" && ["bootstrap", "mcp", "skill", "plugin"].includes(entry.component) &&
+        typeof entry.owner === "string" && ["managed-file", "host-registration", "native-plugin"].includes(entry.owner) &&
+        (entry.digest === undefined || typeof entry.digest === "string") &&
+        (verified === undefined || (typeof verified?.version === "string" && typeof verified.at === "string" &&
+            ["ok", "restart-required", "failed"].includes(verified.outcome) &&
+            (verified.action === undefined || typeof verified.action === "string")));
+}
 async function loadState(file) {
     try {
         const text = await readUtf8(file);
         const state = JSON.parse(text);
         if (state?.schema !== 1 || typeof state.active !== "string" ||
             !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(state.active) ||
-            typeof state.operationId !== "string" || !Array.isArray(state.integrations)) {
+            (state.previous !== undefined && typeof state.previous !== "string") ||
+            typeof state.operationId !== "string" || !Array.isArray(state.integrations) ||
+            !state.integrations.every(validIntegration)) {
             throw new Error("Invalid or unsupported installation state.");
         }
         return { result: { kind: "ok", state }, text };

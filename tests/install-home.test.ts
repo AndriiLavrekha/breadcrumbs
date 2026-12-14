@@ -9,6 +9,8 @@ import {
 
 const state: InstallState = { schema: 1, active: "0.10.0-rc.1", operationId: "first", integrations: [] };
 
+const entry: Integration = { host: "codex", profile: "H", scope: "user", component: "mcp", owner: "managed-file" };
+
 describe("installation home", () => {
   it("uses explicit, environment and default homes in order", () => {
     expect(resolveInstallHome({ breadcrumbsHome: "X" })).toBe("X");
@@ -33,7 +35,6 @@ describe("installation home", () => {
   });
 
   it("replaces only the matching registration and appends other integrations", () => {
-    const entry: Integration = { host: "codex", profile: "H", scope: "user", component: "mcp", owner: "managed-file" };
     const other = { ...entry, profile: "Z" };
     const replacement: Integration = { ...entry, owner: "host-registration" };
     const both = enroll(enroll(state, entry), other);
@@ -64,10 +65,26 @@ describe("installation state", () => {
     expect((await fs.stat(file)).mtimeMs).toBe(100000);
   });
 
+  const verified = { version: "0.10.0", at: "2026-12-14", outcome: "restart-required", action: "restart" } as const;
+
+  it("keeps extra fields alongside valid integration metadata", async () => {
+    const integration = { ...entry, digest: "abc", lastVerified: verified, extra: true };
+    const extended = { ...state, previous: "0.9.0", integrations: [integration], extra: 1 };
+    await fs.writeFile(homePaths(temp).state, JSON.stringify(extended));
+    expect(await readInstallState(temp)).toEqual({ kind: "ok", state: extended });
+  });
+
   it.each([
     "{not json", JSON.stringify({ ...state, schema: 2 }), '{"schema":1}',
     JSON.stringify({ ...state, active: "../outside" }), JSON.stringify({ ...state, integrations: {} }),
-    JSON.stringify({ ...state, operationId: 1 })
+    JSON.stringify({ ...state, operationId: 1 }), JSON.stringify({ ...state, previous: false }),
+    ...[
+      null, {}, { ...entry, host: "other" }, { ...entry, profile: 1 }, { ...entry, scope: "project" },
+      { ...entry, component: "unknown" }, { ...entry, owner: "other" }, { ...entry, digest: false },
+      { ...entry, lastVerified: null }, { ...entry, lastVerified: {} },
+      { ...entry, lastVerified: { ...verified, outcome: "unknown" } },
+      { ...entry, lastVerified: { ...verified, action: 1 } }
+    ].map((invalid) => JSON.stringify({ ...state, integrations: [invalid] }))
   ])("preserves unreadable state %s", async (content) => {
     const file = homePaths(temp).state;
     await fs.writeFile(file, content);
