@@ -268,7 +268,7 @@
 - Consumes: everything from Tasks 3–6.
 - Produces: `export async function installSelected(options: { homeDir?: string; breadcrumbsHome?: string; agent?: AgentTarget; all?: boolean; interactive: boolean; prompt?: (text: string) => Promise<string>; roots?: string; mcpOnly?: boolean; commandRunner?: CommandRunner }): Promise<{ rows: PlanRow[]; results: { host: AgentTarget; ok: boolean; message: string }[] }>`
 
-- [ ] **Step 1: Write the failing tests** in `tests/mcp/cli.test.ts` (temp `homeDir`, fake `commandRunner`; see Global Constraints):
+- [x] **Step 1: Write the failing tests** in `tests/mcp/cli.test.ts` (temp `homeDir`, fake `commandRunner`; see Global Constraints):
   - `parseArgs(["install", "--all"]).all === true`.
   - `parseArgs(["install"])` still has no `all` key, because `all?: boolean` is set only when given. This keeps the existing `toEqual` test.
   - `--all` combined with `-g` or with project scope throws before any write.
@@ -297,8 +297,8 @@
     - "checks npx through cmd.exe on Windows" (around line 1402) passes `scope: "project"`.
     - `install-mcp --local --verify` (around line 285) still prints `doctor_ok: true`.
   - `uninstall -g codex` (user scope) removes Codex entries from `state.json` and leaves `versions/` and `bin/` in place. An unreadable `state.json` is left byte-identical, and the output says so.
-- [ ] **Step 2: Run** `npx vitest run tests/mcp/cli.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement `installSelected` and the CLI branch.**
+- [x] **Step 2: Run** `npx vitest run tests/mcp/cli.test.ts`. Expected: FAIL.
+- [x] **Step 3: Implement `installSelected` and the CLI branch.**
   1. Run `detectHosts`, then `planInstall`. When `agent` is given, pass `hosts: [agent]`. For `agent: "hermes"`, skip detection, because `installHermes` runs its own preflight. That keeps the existing assertion that `install-mcp -g hermes` never runs `hermes skills` (around line 324).
   2. If interactive, print `renderPlan` with `homePaths(root)` (computed, not created), then `prompt("Enter to apply, numbers to choose (e.g. 1,3), q to cancel: ")`. `q` returns before any write.
   3. Run `ensureInstalled`.
@@ -315,8 +315,8 @@
   7. With `--verify`, run `runDoctor` for each successful host. Exit 1 if any doctor or host failed.
 
   `install --local`, `install --scope project` and `install-mcp --local` keep today's direct `installAgent` call. They do no detection, write no home and update no state. `interactive` is `process.stdin.isTTY && process.stdout.isTTY && !parsed.agent && !parsed.all`. The prompt uses `node:readline/promises`.
-- [ ] **Step 4: Run** `npm test` and `npm run typecheck`. Expected: PASS.
-- [ ] **Step 5: Run `npm run build` and commit** — `feat: guided install with host selection and launcher status`
+- [x] **Step 4: Run** `npm test` and `npm run typecheck`. Expected: PASS.
+- [x] **Step 5: Run `npm run build` and commit** — `feat: guided install with host selection and launcher status`
 
 ### Task 8: Packed-release acceptance
 

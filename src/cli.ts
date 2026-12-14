@@ -1,19 +1,24 @@
 #!/usr/bin/env node
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseProjectSummary } from "./mcp/markdown.js";
-import { pathExists } from "./fs-util.js";
+import { enqueueWrite, pathExists, readUtf8 } from "./fs-util.js";
 import { rootsFromEnv } from "./mcp/discovery.js";
 import { indexDir, isUnderRoots, upsertIndexedProject } from "./mcp/index.js";
 import { main as runMcpServer } from "./mcp/server.js";
 import { writeCompaction } from "./compact-write.js";
 import { planCompaction, readProgressFiles } from "./compact.js";
 import { ProgressConflictError, todayIso } from "./mcp/writer.js";
-import { PACKAGE_ROOT } from "./package.js";
+import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
-import { homePaths, resolveInstallHome } from "./install-home.js";
-import { ensureInstalled } from "./install-release.js";
+import { sha256 } from "./hash.js";
+import { detectHosts, findOnPath, planInstall, renderPlan, type Detection, type PlanRow } from "./install-plan.js";
+import {
+  enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState, type Component, type Integration
+} from "./install-home.js";
+import { ensureInstalled, SHIM_NAMES, verifyRelease } from "./install-release.js";
 import { changeManagedFiles, fileProviderStatus, requireLauncher } from "./file-install.js";
 import {
   listProjectTrackingStates,
@@ -121,8 +126,8 @@ export function helpText(): string {
   return `Breadcrumbs
 
 Usage:
-  breadcrumbs install [-g claude|codex|hermes] [--roots <paths>] [--verify]
-  breadcrumbs install-mcp [-g claude|codex] [--roots <paths>] [--local] [--verify]
+  breadcrumbs install [--all | -g claude|codex|hermes] [--roots <paths>] [--verify]
+  breadcrumbs install-mcp [--all | -g claude|codex] [--roots <paths>] [--local] [--verify]
   breadcrumbs install-mcp -g hermes [--roots <paths>] [--verify]
   breadcrumbs doctor [-g claude|codex|hermes] [--json]
   breadcrumbs uninstall [-g claude|codex|hermes]
@@ -139,6 +144,7 @@ Usage:
 Commands:
   install  Install bootstrap instructions for Claude Code/Codex or Skill + MCP for Hermes.
   install-mcp  Install only MCP configuration; Hermes MCP is profile-managed.
+  --all  Install for all detected supported hosts without prompting.
   doctor  Verify the agent-specific install plus project/index state.
   uninstall  Remove managed instructions or skill plus MCP configuration.
   status  Show project and agent-specific installation status.
@@ -267,6 +273,197 @@ export async function readStatus(options: StatusOptions = {}): Promise<StatusRes
     : fileProviderStatus(agent, homeDirectory(options), options, projectProgress);
 }
 
+function printInstalled(result: InstallResult, mcpOnly: boolean): string {
+  const message = result.agent === "hermes"
+    ? `Installed Breadcrumbs ${mcpOnly ? "MCP server" : "Skill + MCP"} for Hermes.`
+    : `Installed Breadcrumbs ${mcpOnly ? "MCP config" : "bootstrap"} for ${result.agent}.`;
+  console.log(message);
+  for (const file of result.writtenFiles) {
+    console.log(`- ${file}`);
+  }
+  if (result.agent === "hermes") {
+    console.log(`Restart Hermes so it reloads the ${mcpOnly ? "" : "skill and "}MCP server.`);
+    console.log(
+      "Run `breadcrumbs status -g hermes` and `breadcrumbs doctor -g hermes` to verify setup."
+    );
+  } else if (mcpOnly) {
+    console.log("Restart Claude Code/Codex so it reloads MCP config.");
+  } else {
+    console.log("Restart Claude Code/Codex so it reloads bootstrap instructions and MCP config.");
+    console.log(`Run \`breadcrumbs doctor -g ${result.agent}\` to verify setup.`);
+  }
+  return message;
+}
+
+async function askSelection(text: string): Promise<string> {
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await input.question(text);
+  } finally {
+    input.close();
+  }
+}
+
+function printPathGuidance(bin: string): void {
+  const ownBin = path.join(PACKAGE_ROOT, "..", "..", ".bin");
+  let onPath = false;
+  for (const name of SHIM_NAMES) {
+    const file = findOnPath(name);
+    if (!file) continue;
+    const directory = path.dirname(file);
+    if (!path.relative(directory, bin)) {
+      if (name === "breadcrumbs") onPath = true;
+    } else if (path.relative(directory, ownBin)) {
+      console.log(`${file} was left unchanged.`);
+    }
+  }
+  if (onPath) return;
+  if (process.platform === "win32") {
+    const escaped = bin.replace(/[`"$]/g, "`$&");
+    console.log("Add Breadcrumbs to your user PATH in PowerShell:");
+    console.log(`[Environment]::SetEnvironmentVariable("Path", "${escaped};" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")`);
+  } else {
+    const escaped = bin.replace(/[\\`"$]/g, "\\$&");
+    console.log("Add this line to your shell profile:");
+    console.log(`export PATH="${escaped}:$PATH"`);
+  }
+}
+
+interface HostResult {
+  host: AgentTarget;
+  ok: boolean;
+  message: string;
+}
+
+export async function installSelected(options: Pick<InstallOptions,
+  "homeDir" | "breadcrumbsHome" | "agent" | "roots" | "mcpOnly" | "commandRunner"> & {
+  interactive: boolean;
+  all?: boolean;
+  prompt?: (text: string) => Promise<string>;
+}): Promise<{ rows: PlanRow[]; results: HostResult[] }> {
+  const homeDir = homeDirectory(options);
+  const root = path.resolve(resolveInstallHome(options));
+  const paths = homePaths(root);
+  const agent = options.agent ?? (options.interactive || options.all ? undefined : "claude");
+  const detections: Detection[] = agent === "hermes"
+    ? [{ host: agent, detected: true, supported: true, managed: false }]
+    : await detectHosts({ homeDir, commandRunner: options.commandRunner ?? defaultCommandRunner, hosts: agent && [agent] });
+  const rows = planInstall(detections, options);
+  const results: HostResult[] = [];
+  if (agent && detections[0].error) {
+    const message = detections[0].error;
+    console.log(`${agent}: ${message}`);
+    return { rows, results: [{ host: agent, ok: false, message }] };
+  }
+  if (options.mcpOnly) {
+    for (const row of rows) {
+      if (row.selectable && !detections[row.index - 1].native) row.action = "Install MCP only";
+    }
+  }
+  if (options.interactive) {
+    console.log(renderPlan(rows, root, paths.launcher));
+    const answer = (await (options.prompt ?? askSelection)("Enter to apply, numbers to choose (e.g. 1,3), q to cancel: ")).trim();
+    if (answer === "q") return { rows, results };
+    if (answer) {
+      const choices = answer.split(",").map(value => value.trim());
+      for (const value of choices) {
+        if (!/^\d+$/.test(value) || !rows[Number(value) - 1]?.selectable) {
+          throw new Error("Invalid selection: " + value);
+        }
+      }
+      const selected = choices.map(Number);
+      for (const row of rows) row.selected = selected.includes(row.index);
+    }
+  } else if (options.all) {
+    console.log(renderPlan(rows, root, paths.launcher));
+  }
+
+  const { activeVersion } = await ensureInstalled({ root });
+  if (activeVersion !== PACKAGE_VERSION) console.log(`Breadcrumbs ${activeVersion} is already installed; integrations use it.`);
+  const additions: Integration[] = [];
+  for (const { host, index, selected, note } of rows) {
+    if (!selected || host === "gemini" || host === "antigravity") continue;
+    const profile = profileId(host, homeDir);
+    try {
+      if (detections[index - 1].native) {
+        const message = `Using the native Breadcrumbs plugin for ${host}.`;
+        console.log(message);
+        if (note && !options.interactive && !options.all) console.log(note);
+        additions.push({ host, profile, scope: "user", component: "plugin", owner: "native-plugin" });
+        results.push({ host, ok: true, message });
+        continue;
+      }
+      const result = await installAgent({
+        ...options, agent: host, homeDir, launcher: paths.launcher, skillSource: paths.release(activeVersion)
+      });
+      const components: Component[] = options.mcpOnly ? ["mcp"]
+        : host === "hermes" ? ["skill", "mcp"] : host === "codex" ? ["bootstrap", "mcp", "skill"] : ["bootstrap", "mcp"];
+      const digest = host === "codex" && !options.mcpOnly
+        ? sha256(await readUtf8(path.join(homeDir, ".codex", "skills", "breadcrumbs", "SKILL.md"))) : undefined;
+      for (const component of components) {
+        additions.push({
+          host, profile, scope: "user", component, owner: host === "hermes" ? "host-registration" : "managed-file",
+          ...(component === "skill" && digest && { digest })
+        });
+      }
+      results.push({ host, ok: true, message: printInstalled(result, !!options.mcpOnly) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.log(`${host}: ${message}`);
+      results.push({ host, ok: false, message });
+    }
+  }
+  if (additions.length) {
+    await enqueueWrite(paths.state, async () => {
+      const current = await readInstallState(root);
+      if (current.kind === "unreadable") throw new Error(current.reason);
+      if (current.kind === "missing") throw new Error("Installation state disappeared. Run install again.");
+      await writeInstallState(root, additions.reduce(enroll, current.state));
+    });
+  }
+  printPathGuidance(paths.bin);
+  return { rows, results };
+}
+
+async function hasNativePlugin(host: AgentTarget, options: StatusOptions): Promise<boolean> {
+  const [detection] = await detectHosts({
+    hosts: [host], homeDir: homeDirectory(options), commandRunner: options.commandRunner ?? defaultCommandRunner
+  });
+  if (detection.error) throw new Error(detection.error);
+  return !!detection.native;
+}
+
+async function removeEnrollments(host: AgentTarget, nativeOnly = false): Promise<void> {
+  const root = path.resolve(resolveInstallHome());
+  const profile = profileId(host, homeDirectory({}));
+  await enqueueWrite(homePaths(root).state, async () => {
+    const current = await readInstallState(root);
+    if (current.kind === "unreadable") console.log(current.reason);
+    if (current.kind !== "ok") return;
+    const state = current.state;
+    const integrations = state.integrations.filter(entry =>
+      entry.host !== host || entry.profile !== profile || (nativeOnly && entry.component !== "plugin")
+    );
+    if (integrations.length !== state.integrations.length) await writeInstallState(root, { ...state, integrations });
+  });
+}
+
+async function checkLauncher(options: StatusOptions): Promise<DoctorCheck> {
+  const root = path.resolve(resolveInstallHome(options));
+  const paths = homePaths(root);
+  const name = "launcher";
+  const current = await readInstallState(root);
+  if (current.kind === "missing") return { name, ok: true, message: "Breadcrumbs home is not installed" };
+  if (current.kind === "unreadable") return { name, ok: false, message: current.reason };
+  try {
+    if (!(await fs.lstat(paths.launcher)).isFile()) throw new Error("Invalid launcher: " + paths.launcher);
+    await verifyRelease(paths.release(current.state.active), current.state.active);
+    return { name, ok: true, message: `Breadcrumbs ${current.state.active} is installed` };
+  } catch (error) {
+    return { name, ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 async function checkNpx(commandRunner: CommandRunner = defaultCommandRunner): Promise<DoctorCheck> {
   if (process.env.npm_execpath) {
     return { name: "npx", ok: true, message: "npm/npx runtime is available" };
@@ -324,10 +521,12 @@ function checkRoots(progressPath: string, projectInitialized: boolean): DoctorCh
 
 export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } = {}): Promise<DoctorResult> {
   const agent = options.agent ?? "claude";
+  const runtime = options.scope === "project" ? await checkNpx(options.commandRunner) : await checkLauncher(options);
   if (agent === "hermes") {
     const projectPath = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
     const checks: DoctorCheck[] = [
       ...await hermesChecks(options),
+      runtime,
       await checkIndexWritable(options.homeDir),
       checkRoots(projectPath, await pathExists(projectPath)),
       {
@@ -347,11 +546,11 @@ export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } =
   }
 
   const status = await readStatus(options);
+  const codexPlugin = agent === "codex" && options.scope !== "project" && await hasNativePlugin(agent, options);
   const mcpOnly = options.mcpOnly || options.scope === "project";
-  // A plugin-only Claude install runs the server with node from the plugin root, so npx is not needed.
-  const pluginOnly = status.pluginInstalled === true && !status.mcpConfigured;
-  const checks: DoctorCheck[] = [
-    ...(pluginOnly ? [] : [await checkNpx(options.commandRunner)]),
+  const integrationChecks = codexPlugin ? [
+    { name: "plugin", ok: true, message: "Breadcrumbs plugin is registered in Codex" }
+  ] : [
     ...(mcpOnly ? [] : [{
       name: "bootstrap",
       ok: status.bootstrapInstalled || status.pluginInstalled === true,
@@ -369,7 +568,11 @@ export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } =
         : status.pluginInstalled
           ? "breadcrumbs plugin is installed (it provides the MCP server)"
           : "MCP config is missing"
-    },
+    }
+  ];
+  const checks: DoctorCheck[] = [
+    runtime,
+    ...integrationChecks,
     await checkIndexWritable(options.homeDir),
     checkRoots(status.files.projectProgress, status.projectInitialized),
     {
@@ -381,7 +584,7 @@ export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } =
     }
   ];
 
-  if (agent === "codex" && !mcpOnly) {
+  if (agent === "codex" && !mcpOnly && !codexPlugin) {
     checks.push({
       name: "skill",
       ok: status.skillInstalled === true,
@@ -397,6 +600,7 @@ export async function runDoctor(options: StatusOptions & { mcpOnly?: boolean } =
 }
 
 interface ParsedArgs {
+  all?: boolean;
   command: string;
   stateCommand?: string;
   targetDir?: string;
@@ -417,7 +621,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
-    if (arg === "--force") {
+    if (arg === "--all" && (command === "install" || command === "install-mcp")) {
+      parsed.all = true;
+    } else if (arg === "--force") {
       parsed.force = true;
     } else if (arg === "--verify") {
       parsed.verify = true;
@@ -485,6 +691,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     } else {
       throw new Error(`Unexpected argument: ${arg}`);
     }
+  }
+
+  if (parsed.all && (parsed.agent || parsed.scope === "project")) {
+    throw new Error("--all cannot be combined with -g, --agent or project scope.");
   }
 
   if (
@@ -610,31 +820,22 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
 
   if (parsed.command === "install-mcp" || parsed.command === "install") {
     const mcpOnly = parsed.command === "install-mcp" || parsed.scope === "project";
-    const options = { agent: parsed.agent, scope: parsed.scope, mcpOnly };
-    const result = await installAgent({ ...options, roots: parsed.roots });
-    if (result.agent === "hermes") {
-      console.log(`Installed Breadcrumbs ${mcpOnly ? "MCP server" : "Skill + MCP"} for Hermes.`);
-    } else {
-      console.log(`Installed Breadcrumbs ${mcpOnly ? "MCP config" : "bootstrap"} for ${result.agent}.`);
+    if (parsed.scope === "project") {
+      const options = { agent: parsed.agent, scope: parsed.scope, mcpOnly };
+      printInstalled(await installAgent({ ...options, roots: parsed.roots }), mcpOnly);
+      return parsed.verify ? printDoctor(await runDoctor(options)) : 0;
     }
-    for (const file of result.writtenFiles) {
-      console.log(`- ${file}`);
-    }
-    if (result.agent === "hermes") {
-      console.log(`Restart Hermes so it reloads the ${mcpOnly ? "" : "skill and "}MCP server.`);
-      console.log(
-        "Run `breadcrumbs status -g hermes` and `breadcrumbs doctor -g hermes` to verify setup."
-      );
-    } else if (mcpOnly) {
-      console.log("Restart Claude Code/Codex so it reloads MCP config.");
-    } else {
-      console.log("Restart Claude Code/Codex so it reloads bootstrap instructions and MCP config.");
-      console.log(`Run \`breadcrumbs doctor -g ${result.agent}\` to verify setup.`);
-    }
+    const { results } = await installSelected({
+      agent: parsed.agent, all: parsed.all, roots: parsed.roots, mcpOnly,
+      interactive: !!(process.stdin.isTTY && process.stdout.isTTY && !parsed.agent && !parsed.all)
+    });
+    let failed = results.some(result => !result.ok);
     if (parsed.verify) {
-      return printDoctor(await runDoctor(options));
+      for (const { host, ok } of results) {
+        if (ok && printDoctor(await runDoctor({ agent: host, mcpOnly }))) failed = true;
+      }
     }
-    return 0;
+    return failed ? 1 : 0;
   }
 
   if (parsed.command === "doctor") {
@@ -642,9 +843,16 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   }
 
   if (parsed.command === "uninstall") {
+    const agent = parsed.agent ?? "claude";
+    if (parsed.scope !== "project" && agent !== "hermes" && await hasNativePlugin(agent, {})) {
+      await removeEnrollments(agent, true);
+      console.log(`Left the native ${agent} plugin and managed files unchanged.`);
+      return 0;
+    }
     const result = parsed.scope === "project"
       ? await uninstallProjectMcp(process.cwd(), parsed.agent)
       : await uninstallAgent({ agent: parsed.agent });
+    if (parsed.scope !== "project") await removeEnrollments(result.agent);
     if (parsed.scope === "project") {
       console.log(`Removed project MCP config for ${result.agent}.`);
     } else if (result.agent === "hermes") {
@@ -660,6 +868,18 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
 
   if (parsed.command === "status") {
     const status = await readStatus({ agent: parsed.agent, scope: parsed.scope });
+    if (parsed.scope !== "project") {
+      const root = path.resolve(resolveInstallHome());
+      const current = await readInstallState(root);
+      console.log(`install_home: ${root}`);
+      console.log(`active_version: ${current.kind === "ok" ? current.state.active : current.kind === "missing" ? "none" : "unknown"}`);
+      if (current.kind === "unreadable") console.log(current.reason);
+      if (current.kind === "ok") {
+        for (const { host, component, owner } of current.state.integrations) {
+          console.log(`enrolled: ${host} ${component} ${owner}`);
+        }
+      }
+    }
     console.log(`agent: ${status.agent}`);
     console.log(`project_initialized: ${status.projectInitialized}`);
     console.log(`bootstrap_installed: ${status.bootstrapInstalled}`);

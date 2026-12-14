@@ -11,6 +11,7 @@ import {
   initProject,
   initProjectAndIndex,
   installAgent,
+  installSelected,
   listStateEntries,
   parseArgs,
   readStatus,
@@ -20,7 +21,10 @@ import {
   setProjectState,
   uninstallAgent
 } from "../../src/cli.js";
-import { homePaths } from "../../src/install-home.js";
+import { homePaths, type Integration } from "../../src/install-home.js";
+import { ensureInstalled, SHIM_NAMES } from "../../src/install-release.js";
+import * as pkg from "../../src/package.js";
+import { sha256 } from "../../src/hash.js";
 import { readProjectIndex } from "../../src/mcp/index.js";
 import { projectStatePath, readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
 
@@ -48,7 +52,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, spawn: spawnMock };
 });
 
-function mockHermesLifecycle(options: { installed?: boolean } = {}): void {
+function mockHermesLifecycle(options: { installed?: boolean; failAdd?: boolean } = {}): void {
   let mcpInstalled = options.installed ?? false;
   spawnMock.mockImplementation((_command: string, args: string[]) => {
     const child = new EventEmitter() as EventEmitter & {
@@ -75,12 +79,212 @@ function mockHermesLifecycle(options: { installed?: boolean } = {}): void {
       }
       child.stdout.end(stdout);
       child.stderr.end();
-      child.emit("close", 0, null);
+      child.emit("close", options.failAdd && args[1] === "add" ? 1 : 0, null);
     });
 
     return child;
   });
 }
+
+describe("guided install", () => {
+  let homeDir: string;
+  let paths: ReturnType<typeof homePaths>;
+  const commandRunner = vi.fn<CommandRunner>();
+  const output = () => vi.mocked(console.log).mock.calls.flat().join("\n");
+  const integrations = async () => JSON.parse(await fs.readFile(paths.state, "utf8")).integrations;
+
+  beforeEach(async () => {
+    homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "guided install "));
+    paths = homePaths(path.join(homeDir, ".breadcrumbs"));
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("BREADCRUMBS_HOME", paths.root);
+    vi.stubEnv("PATH", "");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    commandRunner.mockReset().mockRejectedValue(new Error("not installed"));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    spawnMock.mockReset();
+    await fs.rm(homeDir, { recursive: true, force: true });
+  });
+
+  it("only sets --all when requested and rejects conflicts", () => {
+    expect(parseArgs(["install", "--all"]).all).toBe(true);
+    expect(parseArgs(["install"])).not.toHaveProperty("all");
+    for (const flags of [["-g", "codex"], ["--local"], ["--scope=project"]]) {
+      expect(() => parseArgs(["install", "--all", ...flags])).toThrow(/--all/);
+    }
+  });
+
+  it("defaults to Claude without prompting or probing other hosts and keeps state stable", async () => {
+    const options = { interactive: false, homeDir, commandRunner };
+    const { results } = await installSelected(options);
+    expect(results).toMatchObject([{ host: "claude", ok: true }]);
+    expect(await integrations()).toMatchObject(["bootstrap", "mcp"].map(component =>
+      ({ host: "claude", component, owner: "managed-file" })));
+    const before = (await fs.stat(paths.state)).mtimeMs;
+    await installSelected({ ...options, agent: "claude" });
+    expect((await fs.stat(paths.state)).mtimeMs).toBe(before);
+    expect(commandRunner).not.toHaveBeenCalled();
+  });
+
+  it("enrolls the native Claude plugin even for explicit installs", async () => {
+    const plugins = path.join(homeDir, ".claude", "plugins");
+    await fs.mkdir(plugins, { recursive: true });
+    await fs.writeFile(path.join(plugins, "installed_plugins.json"), JSON.stringify({
+      plugins: { "breadcrumbs@breadcrumbs": [{ scope: "user", installPath: plugins }] }
+    }));
+    await installSelected({ homeDir, commandRunner, interactive: false, agent: "claude" });
+    expect(await integrations()).toMatchObject([{ host: "claude", component: "plugin", owner: "native-plugin" }]);
+    expect(await fs.readdir(path.dirname(plugins))).toEqual(["plugins"]);
+    expect(await fs.readdir(homeDir)).not.toContain(".claude.json");
+    expect(commandRunner).not.toHaveBeenCalled();
+  });
+
+  it("leaves a native Codex profile untouched during MCP-only installation", async () => {
+    const profile = path.join(homeDir, ".codex");
+    await fs.mkdir(profile);
+    const config = '[plugins."breadcrumbs@breadcrumbs"]\nenabled = true\n';
+    await fs.writeFile(path.join(profile, "config.toml"), config);
+    expect(await runCli(["install-mcp", "-g", "codex"])).toBe(0);
+    expect(await integrations()).toMatchObject([{ host: "codex", component: "plugin", owner: "native-plugin" }]);
+    expect(await fs.readFile(path.join(profile, "config.toml"), "utf8")).toBe(config);
+    expect(await runCli(["install", "-g", "codex", "--verify"])).toBe(0);
+    expect(await fs.readdir(profile)).toEqual(["config.toml"]);
+  });
+
+  it("ends native coordination without deleting a duplicate managed copy", async () => {
+    await runCli(["install", "-g", "codex"]);
+    const managed = await integrations();
+    const config = path.join(homeDir, ".codex/config.toml");
+    await fs.appendFile(config, '\n[plugins."breadcrumbs@breadcrumbs"]\nenabled = true\n');
+    const before = await fs.readFile(config, "utf8");
+    await runCli(["install", "-g", "codex"]);
+    expect(await integrations()).toHaveLength(4);
+    expect(await runCli(["uninstall", "-g", "codex"])).toBe(0);
+    expect(await runCli(["uninstall", "-g", "codex"])).toBe(0);
+    expect(await integrations()).toEqual(managed);
+    expect(await fs.readFile(config, "utf8")).toBe(before);
+  });
+
+  it("omits install home information for project status", async () => {
+    await runCli(["status", "--local"]);
+    expect(output()).not.toContain("install_home:");
+  });
+
+  it.each([["", "claude"], ["2", "codex"]])("applies interactive selection %j", async (choice, host) => {
+    await fs.mkdir(path.join(homeDir, ".claude"));
+    const { results } = await installSelected({ homeDir, commandRunner, interactive: true, prompt: async () => choice });
+    expect(results).toMatchObject([{ host, ok: true }]);
+    expect(output()).toContain("Breadcrumbs setup");
+  });
+
+  it.each(["q", "1,4", "20", "2x"])("writes nothing for %j", async choice => {
+    const result = installSelected({ homeDir, commandRunner, interactive: true, prompt: async () => choice });
+    if (choice === "q") expect((await result).results).toEqual([]);
+    else await expect(result).rejects.toThrow(/select/i);
+    expect(await fs.readdir(homeDir)).toEqual([]);
+  });
+
+  it("fails an unavailable target and reports skipped probes with --all", async () => {
+    await fs.writeFile(path.join(homeDir, ".claude.json"), "{");
+    await fs.mkdir(path.join(homeDir, ".codex"));
+    expect(await runCli(["install"])).toBe(1);
+    expect(await fs.readdir(homeDir)).not.toContain(".breadcrumbs");
+    vi.mocked(console.log).mockClear();
+    const { results } = await installSelected({ homeDir, commandRunner, interactive: false, all: true });
+    expect(results).toMatchObject([{ host: "codex", ok: true }]);
+    expect(output()).toContain("Invalid JSON");
+  });
+
+  it("continues after Hermes add fails and returns a failing exit code", async () => {
+    await fs.mkdir(path.join(homeDir, ".claude"));
+    commandRunner.mockImplementation(async (_, args) => {
+      if (args.slice(0, 2).join(" ") === "mcp add") throw new Error("add failed");
+      return { stdout: "", stderr: "" };
+    });
+    const { results } = await installSelected({ homeDir, commandRunner, all: true, interactive: false });
+    expect(results).toMatchObject([{ host: "claude", ok: true }, { host: "hermes", ok: false }]);
+    mockHermesLifecycle({ failAdd: true });
+    expect(await runCli(["install", "--all", "--verify"])).toBe(1);
+    expect(output()).toContain("doctor_ok: true");
+    expect((await integrations()).map((entry: Integration) => entry.host)).toEqual(["claude", "claude"]);
+  });
+
+  it("names collisions and shows PATH guidance only when needed", async () => {
+    for (const name of SHIM_NAMES) await fs.writeFile(path.join(homeDir, name), "other");
+    vi.stubEnv("PATH", homeDir);
+    expect(await runCli(["install-mcp", "-g", "claude"])).toBe(0);
+    expect(await integrations()).toMatchObject([{ component: "mcp" }]);
+    for (const name of SHIM_NAMES) {
+      expect(output()).toContain(path.join(homeDir, name));
+      expect(await fs.readFile(path.join(homeDir, name), "utf8")).toBe("other");
+    }
+    expect(output()).toContain("left unchanged");
+    expect(output()).toContain(process.platform === "win32"
+      ? `[Environment]::SetEnvironmentVariable("Path", "${paths.bin};" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")`
+      : `export PATH="${paths.bin}:$PATH"`);
+    vi.stubEnv("PATH", process.platform === "win32" ? paths.bin.toUpperCase() : paths.bin);
+    vi.mocked(console.log).mockClear();
+    await runCli(["install", "-g", "claude"]);
+    expect(output()).not.toMatch(/PATH|SetEnvironmentVariable|left unchanged/);
+  });
+
+  it("ignores the running package's own npx shim", async () => {
+    const bin = path.join(homeDir, "node_modules", ".bin");
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(path.join(bin, "breadcrumbs"), "npx");
+    vi.stubEnv("PATH", bin);
+    await ensureInstalled({ root: paths.root });
+    const scoped = path.join(homeDir, "node_modules/@scope/breadcrumbs");
+    await fs.mkdir(path.join(scoped, "dist/src"), { recursive: true });
+    await fs.copyFile(paths.launcher, path.join(scoped, "dist/src/launcher.js"));
+    vi.spyOn(pkg, "PACKAGE_ROOT", "get").mockReturnValue(scoped);
+    await installSelected({ homeDir, commandRunner, interactive: false });
+    expect(output()).not.toContain("left unchanged");
+    expect(output()).toMatch(/PATH|SetEnvironmentVariable/);
+  });
+
+  it("copies and hashes the active skill, reports enrollments and removes only Codex", async () => {
+    const active = "1.2.3";
+    await ensureInstalled({ root: paths.root, version: active });
+    const skill = path.join("skills", "breadcrumbs", "SKILL.md");
+    await fs.writeFile(path.join(paths.release(active), skill), "active skill");
+    await installSelected({ homeDir, commandRunner, agent: "codex", interactive: false });
+    expect(output()).toContain(`Breadcrumbs ${active} is already installed; integrations use it.`);
+    expect(await fs.readFile(path.join(homeDir, ".codex", skill), "utf8")).toBe("active skill");
+    expect(await integrations()).toContainEqual(expect.objectContaining({ component: "skill", digest: sha256("active skill") }));
+    await runCli(["status", "-g", "codex"]);
+    expect(output()).toContain("install_home: " + paths.root);
+    expect(output()).toContain("active_version: " + active);
+    for (const component of ["bootstrap", "skill", "mcp"]) expect(output()).toContain("enrolled: codex " + component + " managed-file");
+    await runCli(["install-mcp", "-g", "claude"]);
+    expect(await runCli(["uninstall", "-g", "codex"])).toBe(0);
+    expect(await integrations()).toMatchObject([{ host: "claude" }]);
+    expect(await fs.readdir(paths.root)).toEqual(expect.arrayContaining(["bin", "versions"]));
+  });
+
+  it("checks launcher and release integrity only for user scope and preserves unreadable state", async () => {
+    await runCli(["status"]);
+    expect(output()).toContain("active_version: none");
+    const check = async () => (await runDoctor({ homeDir, commandRunner })).checks[0];
+    expect(await check()).toEqual({ name: "launcher", ok: true, message: "Breadcrumbs home is not installed" });
+    const project = await runDoctor({ homeDir, commandRunner, scope: "project" });
+    expect(project.checks[0].name).toBe("npx");
+    expect(project.checks.some(c => c.name === "launcher")).toBe(false);
+    await runCli(["install", "-g", "codex"]);
+    expect(await check()).toMatchObject({ name: "launcher", ok: true });
+    await fs.appendFile(path.join(paths.release(version), "package.json"), " ");
+    expect(await check()).toMatchObject({ name: "launcher", ok: false });
+    await fs.writeFile(paths.state, "{");
+    expect(await check()).toMatchObject({ name: "launcher", ok: false });
+    await runCli(["uninstall", "-g", "codex"]);
+    expect(await fs.readFile(paths.state, "utf8")).toBe("{");
+    expect(output()).toContain("left unchanged");
+  });
+});
 
 describe("provider install contract", () => {
   it("removes both Hermes components if listing fails after the MCP add succeeded", async () => {
@@ -1191,6 +1395,7 @@ describe("npm CLI", () => {
       "skill",
       "mcp",
       "mcp-connection",
+      "launcher",
       "index",
       "roots",
       "project"
@@ -1367,6 +1572,7 @@ describe("npm CLI", () => {
     const doctor = await runDoctor({ agent: "codex", homeDir: home });
 
     expect(doctor.agent).toBe("codex");
+    expect(doctor.checks[0].name).toBe("launcher");
     expect(doctor.checks.find((check) => check.name === "bootstrap")?.ok).toBe(true);
     expect(doctor.checks.find((check) => check.name === "mcp")?.ok).toBe(true);
     expect(doctor.checks.find((check) => check.name === "skill")?.ok).toBe(true);
@@ -1383,7 +1589,7 @@ describe("npm CLI", () => {
     };
 
     try {
-      const doctor = await runDoctor({ agent: "codex", homeDir: home, commandRunner });
+      const doctor = await runDoctor({ agent: "codex", scope: "project", homeDir: home, commandRunner });
 
       expect(doctor.checks.find((check) => check.name === "npx")).toMatchObject({
         ok: true,
