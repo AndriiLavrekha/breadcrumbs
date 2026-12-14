@@ -12,6 +12,27 @@ Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is g
 - [ ] After CI passes, confirm `git ls-remote origin stable` reports the commit from `git rev-parse "vX.Y.Z^{commit}"`. Never move `stable` for release candidates.
 - [ ] For v0.10.0, switch the README marketplace commands to `https://github.com/AndriiLavrekha/breadcrumbs.git#stable` for Claude Code and `--ref stable` for Codex only after the remote branch exists. Record that `install -g claude` now enrolls an existing native plugin in the release notes.
 
+## Breadcrumbs v0.10.0 stable
+
+Windows release checks, 2026-12-14. Claude Code 2.1.346 and Codex CLI 0.177.3 installed the packed candidate in separate disposable profiles and listed the enabled 0.10.0 plugin. Direct tests of both plugin servers verified 0.10.0, six tools, refresh, read, update, gate changes, read-back and the Markdown index. Interactive host sessions and hook approval were not repeated.
+
+| Check | Claude Code | Codex CLI | Antigravity | Hermes |
+| --- | --- | --- | --- | --- |
+| M1 version and tools | PASS | PASS | PARTIAL | PARTIAL |
+| M2 MCP read, update and read-back | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M3 consent and opt-out | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
+| M4 resume and record | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
+| M5 private progress | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
+| H1 through H9 session, edit, commit, stop and drift hooks | PARTIAL | PARTIAL | N/A | N/A |
+| H10 compaction baseline | PARTIAL | N/A | N/A | N/A |
+| H11 hook trust | N/A | NOT TESTED | N/A | N/A |
+| U1 upgrade keeps data | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
+| U2 uninstall keeps data | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
+
+The automated suite passed 703 tests on Windows with three POSIX-only skips. It covers hook adapters, opt-out, legacy config preservation, installation, offline startup and removal. Antigravity and Hermes share the tested MCP runtime. Neither host ran a live 0.10.0 session. A fake Hermes runner confirmed the tagged v0.10.0 skill URL. The earlier isolated Hermes check used 0.9.0 and could not establish the host version. See [host capabilities](docs/host-capabilities.md).
+
+The new marketplace branch initially points to the CI-verified v0.9.0 tag. The release advances it only after Windows and Ubuntu CI pass for the tagged commit.
+
 ## Breadcrumbs v0.9.0 stable
 
 The runtime, hooks and shared skill match v0.9.0-rc.2. The package, both lockfile entries, Claude plugin and marketplace, and Codex plugin carry `0.9.0`. The current download examples use the stable asset. The checks below distinguish direct adapter tests from interactive host behavior.

@@ -10,13 +10,13 @@ Breadcrumbs is an open-source plugin by [Andrii Lavrekha (@AndriiLavrekha)](http
 [![Node](https://img.shields.io/badge/node-%3E%3D18-339933?style=flat-square&logo=node.js&logoColor=white)](#choose-your-path)
 [![TypeScript](https://img.shields.io/badge/-typescript-3178C6?style=flat-square&logo=typescript&logoColor=white)](#mcp-server)
 [![Plugins](https://img.shields.io/badge/plugins-Claude%20Code%20%C2%B7%20Codex-8A2BE2?style=flat-square)](#choose-your-path)
-[![Version](https://img.shields.io/badge/version-0.9.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.9.0)
+[![Version](https://img.shields.io/badge/version-0.10.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.10.0)
 
 [Why](#why) · [Features](#features) · [Quick Start](#choose-your-path) · [MCP Tools](#mcp-server) · [Troubleshooting](#troubleshooting-codex)
 
 </div>
 
-> **[v0.9.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.9.0) is the latest stable release.** The examples use its attached package. The unscoped npm name `breadcrumbs` belongs to a different project.
+> **[v0.10.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.10.0) is the latest stable release.** Install with `npx @andriilavrekha/breadcrumbs install` or use the attached package. The unscoped npm name `breadcrumbs` belongs to a different project.
 
 ---
 
@@ -45,13 +45,13 @@ new session ◄── SessionStart hook injects the snapshot, no lookup needed �
 
 ## Choose Your Path
 
-**Install from npm starting with v0.10.0.** Until the first public npm release, use the [versioned CLI commands](#versioned-cli-install).
+**Install from npm**
 
 ```sh
 npx @andriilavrekha/breadcrumbs install
 ```
 
-If npm cannot fetch the scoped package, use the GitHub release archive once v0.10.0 is available.
+If npm cannot fetch the scoped package, use the GitHub release archive or the [versioned CLI commands](#versioned-cli-install).
 
 ```sh
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
@@ -78,14 +78,14 @@ After installing a plugin, start a new agent session. Run `breadcrumbs doctor -g
 Zero-config: one marketplace add + install wires the skill, MCP server, and lifecycle hooks — no edits to `CLAUDE.md` or `~/.claude.json`.
 
 ```text
-/plugin marketplace add AndriiLavrekha/breadcrumbs
+/plugin marketplace add https://github.com/AndriiLavrekha/breadcrumbs.git#stable
 /plugin install breadcrumbs@breadcrumbs
 ```
 
 Or from the CLI:
 
 ```bash
-claude plugin marketplace add AndriiLavrekha/breadcrumbs
+claude plugin marketplace add https://github.com/AndriiLavrekha/breadcrumbs.git#stable
 claude plugin install breadcrumbs@breadcrumbs
 ```
 
@@ -109,7 +109,7 @@ To have the MCP index discover projects, set `PROJECT_PROGRESS_ROOTS` (semicolon
 The same repo is also a Codex plugin — installs through the native flow, no manual `config.toml` editing:
 
 ```bash
-codex plugin marketplace add AndriiLavrekha/breadcrumbs
+codex plugin marketplace add AndriiLavrekha/breadcrumbs --ref stable
 codex plugin add breadcrumbs@breadcrumbs
 ```
 
@@ -173,7 +173,7 @@ hermes --version
 Wire the integration:
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs install -g hermes
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install -g hermes
 ```
 
 | Piece | What it does |
@@ -197,10 +197,10 @@ After install or update, restart Hermes so it reloads the managed skill and MCP 
 
 ```bash
 # from GitHub
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs init /path/to/repo --project "My Project"
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs init /path/to/repo --project "My Project"
 
 # or installed globally
-npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz
+npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz
 breadcrumbs init /path/to/repo --project "My Project"
 ```
 
@@ -218,13 +218,13 @@ Uninstall the old plugin and remove its marketplace before adding the renamed on
 # Claude Code
 claude plugin uninstall project-progress@awesome-progress-tracker
 claude plugin marketplace remove awesome-progress-tracker
-claude plugin marketplace add AndriiLavrekha/breadcrumbs
+claude plugin marketplace add https://github.com/AndriiLavrekha/breadcrumbs.git#stable
 claude plugin install breadcrumbs@breadcrumbs
 
 # Codex
 codex plugin remove project-progress@awesome-progress-tracker
 codex plugin marketplace remove awesome-progress-tracker
-codex plugin marketplace add AndriiLavrekha/breadcrumbs
+codex plugin marketplace add AndriiLavrekha/breadcrumbs --ref stable
 codex plugin add breadcrumbs@breadcrumbs
 ```
 
@@ -240,7 +240,7 @@ If it is `awesome-progress-tracker`, remove only that npm package before install
 
 ```bash
 npm uninstall -g awesome-progress-tracker
-npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz
+npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz
 breadcrumbs help
 ```
 
@@ -251,11 +251,11 @@ Do not use `--force` to overwrite another package's commands. npm package remova
 <summary><strong>Agent Instructions — manual / CLI install path</strong></summary>
 <br>
 
-With the pinned v0.9.0 CLI, install the global bootstrap for your agent (`claude` is the default; swap `-g codex` where shown). This installs global instructions telling the agent to check for `project-progress/Progress.md` at kickoff — it does **not** initialize every project automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
+With the pinned v0.10.0 CLI, select your host in the installer or pass `-g claude` or `-g codex`. This installs global instructions telling the agent to check for `project-progress/Progress.md` at kickoff — it does **not** initialize every project automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
 
 | Task | Command |
 | --- | --- |
-| Install | `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs install [-g codex]` |
+| Install | `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install [-g codex]` |
 | Install + verify | `... install [-g codex] --verify` |
 | Install MCP config only | `... install-mcp [-g codex]` |
 | Install MCP config, project-local | `... install-mcp --local --roots "."` (writes `.mcp.json`) |
@@ -267,7 +267,7 @@ With the pinned v0.9.0 CLI, install the global bootstrap for your agent (`claude
 | Reset state | `... state reset /path/to/repo` |
 | Uninstall | `... uninstall [-g codex \| --local]` |
 
-Replace `...` with `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs`.
+Replace `...` with `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs`.
 
 Manual instruction files are also available:
 
@@ -289,7 +289,7 @@ breadcrumbs compact            # preview what moves
 breadcrumbs compact --write    # apply
 ```
 
-The directory argument is optional and defaults to the current directory. For plugin installs without the binary on PATH, use the exact `node "…/cli.js" compact "…"` command the hook message prints, or `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs compact`.
+The directory argument is optional and defaults to the current directory. For plugin installs without the binary on PATH, use the exact `node "…/cli.js" compact "…"` command the hook message prints, or `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs compact`.
 
 It moves:
 
@@ -302,14 +302,14 @@ It also repairs garbled characters in all five progress files and refuses files 
 ## MCP Server
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs mcp
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs mcp
 ```
 
 Configure discovery with a semicolon-separated `PROJECT_PROGRESS_ROOTS`:
 
 ```powershell
 $env:PROJECT_PROGRESS_ROOTS = "C:/Users/you/Documents;C:/Users/you/Projects"
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs mcp
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs mcp
 ```
 
 For local development in this repo:
