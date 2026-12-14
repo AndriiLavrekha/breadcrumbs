@@ -13,6 +13,7 @@ export interface Detection {
   supported: boolean;
   native?: { version?: string };
   managed: boolean;
+  error?: string;
 }
 
 export interface PlanRow {
@@ -30,7 +31,8 @@ const labels = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", gemini
 export function findOnPath(name: string, env = process.env): string | undefined {
   const extensions = [""];
   if (process.platform === "win32") extensions.push(...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";"));
-  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+  for (const entry of (env.PATH ?? "").split(path.delimiter)) {
+    const dir = process.platform === "win32" ? entry.replace(/^"(.*)"$/, "$1") : entry;
     if (!dir) continue;
     for (const ext of extensions) {
       const file = path.resolve(dir, name + ext);
@@ -43,13 +45,18 @@ export function findOnPath(name: string, env = process.env): string | undefined 
   }
 }
 
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
 async function codexPlugin(profile: string, config: string): Promise<Detection["native"]> {
-  if (!await pathExists(config)) return;
-  const text = await fs.readFile(config, "utf8");
+  const text = await fs.readFile(config, "utf8").catch(ignoreMissing);
+  if (!text) return;
   if (!/^\s*\[\s*plugins\s*\.\s*(["'])breadcrumbs@breadcrumbs\1\s*\]\s*(?:#.*)?$/m.test(text)) return;
   const cache = path.join(profile, "plugins/cache/breadcrumbs/breadcrumbs");
-  if (!await pathExists(cache)) return {};
-  const versions = (await fs.readdir(cache, { withFileTypes: true })).filter(entry => entry.isDirectory());
+  const entries = await fs.readdir(cache, { withFileTypes: true }).catch(ignoreMissing);
+  const versions = entries?.filter(entry => entry.isDirectory()) ?? [];
   return versions.length === 1 ? { version: versions[0].name } : {};
 }
 
@@ -69,24 +76,31 @@ export async function detectHosts(options: {
       results.push({ host, detected, supported: false, managed: false });
       continue;
     }
-    if (host === "hermes") {
-      try {
-        await commandRunner("hermes", ["--version"], { timeout: 5000 });
-      } catch {
-        results.push({ host, detected: false, supported: true, managed: false });
+    try {
+      if (host === "hermes") {
+        try {
+          await commandRunner("hermes", ["--version"], { timeout: 5000 });
+        } catch {
+          results.push({ host, detected: false, supported: true, managed: false });
+          continue;
+        }
+        const status = await hermesStatus({ commandRunner }, projectProgress);
+        results.push({ host, detected: true, supported: true, managed: status.mcpRegistered || !!status.skillInstalled });
         continue;
       }
-      const status = await hermesStatus({ commandRunner }, projectProgress);
-      results.push({ host, detected: true, supported: true, managed: status.mcpConfigured || !!status.skillInstalled });
-      continue;
+      const profile = path.join(homeDir, "." + host);
+      const status = await fileProviderStatus(host, homeDir, {}, projectProgress);
+      const managed = status.bootstrapInstalled || status.mcpConfigured || !!status.skillInstalled;
+      const native = host === "codex" ? await codexPlugin(profile, status.files.mcpConfig)
+        : status.pluginInstalled ? { version: status.pluginVersion } : undefined;
+      const detected = managed || await pathExists(profile) || Boolean(findOnPath(host, env));
+      results.push({ host, detected, supported: true, managed, ...(native && { native }) });
+    } catch (cause) {
+      const error = host === "hermes" ? "Could not list Hermes skills or MCP servers"
+        : cause instanceof SyntaxError ? "Invalid JSON in Claude Code configuration"
+        : "Could not read " + labels[host] + " configuration or plugin cache";
+      results.push({ host, detected: true, supported: true, managed: false, error });
     }
-    const profile = path.join(homeDir, "." + host);
-    const status = await fileProviderStatus(host, homeDir, {}, projectProgress);
-    const managed = status.bootstrapInstalled || status.mcpConfigured || !!status.skillInstalled;
-    const native = host === "codex" ? await codexPlugin(profile, status.files.mcpConfig)
-      : status.pluginInstalled ? { version: status.pluginVersion } : undefined;
-    const detected = managed || await pathExists(profile) || Boolean(findOnPath(host, env));
-    results.push({ host, detected, supported: true, managed, ...(native && { native }) });
   }
   return results;
 }
@@ -96,7 +110,8 @@ export function planInstall(detections: Detection[], selection: {
   agent?: AgentTarget;
   interactive: boolean;
 }): PlanRow[] {
-  return detections.map(({ host, detected, supported, native, managed }, i) => {
+  return detections.map(({ host, detected, supported, native, managed, error }, i) => {
+    if (error) return { index: i + 1, host, selectable: false, selected: false, action: "Unavailable", note: error };
     const skipHermes = host === "hermes" && managed && selection.agent !== host;
     const selectable = supported && !skipHermes;
     const selected = selectable && (selection.agent ? selection.agent === host

@@ -300,7 +300,7 @@ export async function claudePluginInstalled(homeDir: string): Promise<{ installe
   const plugins = registry.plugins;
   if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return { installed: false };
   for (const [key, entries] of Object.entries(plugins)) {
-    if (!key.startsWith("breadcrumbs@") || !Array.isArray(entries)) continue;
+    if (key !== "breadcrumbs@breadcrumbs" || !Array.isArray(entries)) continue;
     for (const entry of entries) {
       if (!entry || (entry.scope !== undefined && entry.scope !== "user")) continue;
       if (typeof entry.installPath === "string" && await pathExists(entry.installPath)) {

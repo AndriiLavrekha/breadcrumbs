@@ -249,7 +249,7 @@ export async function uninstallHermes(options: UninstallOptions): Promise<string
   return changedFiles;
 }
 
-export async function hermesStatus(options: StatusOptions, projectProgress: string): Promise<StatusResult> {
+export async function hermesStatus(options: StatusOptions, projectProgress: string): Promise<StatusResult & { mcpRegistered: boolean }> {
   const commandRunner = options.commandRunner ?? defaultCommandRunner;
   const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
   const mcpList = await runHermesCommand(commandRunner, ["mcp", "list"]);
@@ -262,6 +262,7 @@ export async function hermesStatus(options: StatusOptions, projectProgress: stri
     agent: "hermes",
     projectInitialized: await pathExists(projectProgress),
     bootstrapInstalled: false,
+    mcpRegistered: serverState !== undefined,
     mcpConfigured: Boolean(serverState?.enabled),
     skillInstalled: skills.has(skillName),
     files: {

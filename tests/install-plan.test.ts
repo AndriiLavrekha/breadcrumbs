@@ -71,7 +71,7 @@ describe("offline host detection", () => {
     homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "install-plan-"));
     vi.stubEnv("HOME", homeDir);
     vi.stubEnv("USERPROFILE", homeDir);
-    commandRunner.mockClear();
+    commandRunner.mockReset();
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -104,6 +104,54 @@ describe("offline host detection", () => {
     await fs.mkdir(path.join(cache, "0.8.1"));
     expect((await detect()).native).toEqual({});
     expect(commandRunner).not.toHaveBeenCalled();
+  });
+
+  it("ignores another marketplace's Claude plugin", async () => {
+    const plugins = path.join(homeDir, ".claude/plugins");
+    await fs.mkdir(plugins, { recursive: true });
+    await fs.writeFile(path.join(plugins, "installed_plugins.json"),
+      JSON.stringify({ plugins: { "breadcrumbs@other": [{ installPath: plugins }] } }));
+    expect(await claudePluginInstalled(homeDir)).toEqual({ installed: false });
+  });
+
+  it("isolates malformed Claude settings and Hermes list failures from a healthy Codex profile", async () => {
+    await fs.writeFile(path.join(homeDir, ".claude.json"), "{");
+    await fs.mkdir(path.join(homeDir, ".codex"));
+    commandRunner.mockResolvedValueOnce({ stdout: "1", stderr: "" }).mockRejectedValueOnce(new Error("offline"));
+    const results = await detectHosts({ homeDir, commandRunner, env: {} });
+    const rows = planInstall(results, { interactive: false, all: true });
+    expect(rows[1].selected).toBe(true);
+    for (const index of [0, 2]) {
+      expect(results[index].error).toBeTruthy();
+      expect(rows[index]).toMatchObject({
+        action: "Unavailable", note: results[index].error, selectable: false, selected: false
+      });
+    }
+    expect(planInstall(results, { interactive: false, agent: "claude" })[0].selected).toBe(false);
+  });
+
+  it("blocks only Codex when its plugin cache cannot be listed", async () => {
+    const cache = path.join(homeDir, ".codex/plugins/cache/breadcrumbs");
+    await fs.mkdir(cache, { recursive: true });
+    await fs.writeFile(path.join(cache, "breadcrumbs"), "");
+    await fs.writeFile(path.join(homeDir, ".codex/config.toml"), '[plugins."breadcrumbs@breadcrumbs"]\n');
+    const results = await detectHosts({ homeDir, commandRunner, env: {} });
+    expect(planInstall(results, { interactive: true })[1]).toMatchObject({ selectable: false, action: "Unavailable" });
+    expect(results[2].detected).toBe(true);
+  });
+
+  it.each(["breadcrumbs", "awesome-progress-tracker"])("skips disabled Hermes registration %s", async name => {
+    const runner = async (_command: string, args: string[]) => ({
+      stdout: args[0] === "mcp" ? name + " disabled" : "", stderr: ""
+    });
+    const results = await detectHosts({ homeDir, commandRunner: runner, hosts: ["hermes"] });
+    expect(planInstall(results, { interactive: true })[0].selectable).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32")("resolves quoted Windows PATH entries", async () => {
+    const file = path.join(homeDir, "agy.cmd");
+    await fs.writeFile(file, "");
+    expect(findOnPath("agy", { PATH: '"' + homeDir + '"', PATHEXT: ".cmd" })).toBe(file);
   });
 
   it("checks Hermes by command and unsupported hosts by PATH in stable order", async () => {

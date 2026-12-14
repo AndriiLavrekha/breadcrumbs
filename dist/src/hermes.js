@@ -234,6 +234,7 @@ export async function hermesStatus(options, projectProgress) {
         agent: "hermes",
         projectInitialized: await pathExists(projectProgress),
         bootstrapInstalled: false,
+        mcpRegistered: serverState !== undefined,
         mcpConfigured: Boolean(serverState?.enabled),
         skillInstalled: skills.has(skillName),
         files: {
