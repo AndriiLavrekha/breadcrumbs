@@ -12,10 +12,12 @@ describe("offline npm distribution", () => {
       const pkg = JSON.parse(await fs.readFile("package.json", "utf8"));
       const home = path.join(dir, "home");
       const project = path.join(dir, "project");
-      const env = {
+      const cache = path.join(dir, "cache");
+      const env: NodeJS.ProcessEnv = {
         ...process.env, HOME: home, USERPROFILE: home, AWESOME_PROGRESS_TRACKER_HOME: home,
-        PROJECT_PROGRESS_ROOTS: project, npm_config_cache: path.join(dir, "cache"), npm_config_offline: "true"
+        PROJECT_PROGRESS_ROOTS: project, npm_config_cache: cache, npm_config_offline: "true"
       };
+      delete env.BREADCRUMBS_HOME;
       const [packed] = JSON.parse(execSync("npm pack --ignore-scripts --json", {
         env: { ...env, npm_config_pack_destination: dir }, encoding: "utf8", timeout: 15000
       }));
@@ -23,7 +25,7 @@ describe("offline npm distribution", () => {
       const files = packed.files.map(({ path }: { path: string }) => path);
       for (const component of [
         ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "commands/init.md",
-        ".codex-plugin/plugin.json", "dist/src/mcp/THIRD-PARTY-NOTICES.txt"
+        ".codex-plugin/plugin.json", "dist/src/launcher.js", "dist/src/mcp/THIRD-PARTY-NOTICES.txt"
       ]) {
         expect(files, "Missing package component " + component).toContain(component);
       }
@@ -40,17 +42,29 @@ describe("offline npm distribution", () => {
         cwd: dir, env, timeout: 20000
       });
       const cli = path.join(dir, "node_modules", pkg.name, pkg.bin.breadcrumbs);
-      const run = (args: string[], input?: string) => execFileSync(process.execPath, [cli, ...args], {
-        cwd: dir, env, input, encoding: "utf8", timeout: 10000
+      const install = execFileSync(process.execPath, [cli, "install", "-g", "codex", "--roots", project, "--verify"], {
+        cwd: dir, env, encoding: "utf8", timeout: 10000
       });
+      expect(install).toContain("doctor_ok: true");
+      const launcher = path.join(home, ".breadcrumbs", "bin", "launcher.mjs");
+      expect((await fs.stat(launcher)).isFile()).toBe(true);
+      expect(await fs.readFile(path.join(home, ".codex", "config.toml"), "utf8")).toContain(JSON.stringify(launcher));
+
+      await fs.rm(path.join(dir, "node_modules"), { recursive: true });
+      await fs.rm(cache, { recursive: true, force: true });
+      await fs.mkdir(project, { recursive: true });
+      const run = (args: string[], input?: string) => execFileSync(process.execPath, [launcher, ...args], {
+        cwd: project, env, input, encoding: "utf8", timeout: 10000
+      });
+      const installed = run(["status", "-g", "codex"]);
+      expect(installed).toContain("mcp_configured: true");
+      expect(installed).toContain(`active_version: ${pkg.version}`);
       const request = (method: string, params = {}) => {
         const response = JSON.parse(run(["mcp"], JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) + "\n"));
         expect(response.error).toBeUndefined();
         expect(response.result.isError).not.toBe(true);
         return response.result;
       };
-      expect(run(["install", "-g", "codex", "--roots", project, "--verify"])).toContain("doctor_ok: true");
-      expect(run(["status", "-g", "codex"])).toContain("mcp_configured: true");
       run(["init", project, "--project", "ReleaseFixture"]);
       const handshake = request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "release-test", version: "1" }

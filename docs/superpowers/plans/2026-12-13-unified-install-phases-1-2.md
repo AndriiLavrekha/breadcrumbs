@@ -326,15 +326,15 @@
 **Interfaces:**
 - Consumes: the packed CLI, `dist/src/launcher.js`.
 
-- [ ] **Step 1: Extend the existing test.**
+- [x] **Step 1: Extend the existing test.**
   - Assert that `packed.files` contains `dist/src/launcher.js`.
   - `env` spreads `process.env`, which carries `BREADCRUMBS_HOME` from `tests/setup.ts`. Add `delete env.BREADCRUMBS_HOME` so the home resolves to `<home>/.breadcrumbs`. `home` already contains a space via `"breadcrumbs release "`.
   - After `install -g codex`, assert that `<home>/.breadcrumbs/bin/launcher.mjs` exists and that `<home>/.codex/config.toml` contains `JSON.stringify(launcher)`.
   - Then remove `<dir>/node_modules` and the npm cache (`npm_config_cache`). From here on, `run` targets `[launcher, ...args]` with `cwd: project`, because the old `cli` path no longer exists. This applies to the existing `init`, MCP `request`, `uninstall` and `status` calls.
   - The MCP handshake and tools assertions now go through the launcher, from a cwd other than `dir`. The serverInfo version must equal `pkg.version`, with six tools.
   - Run `[launcher, "status", "-g", "codex"]` and check that it reports `active_version: ${pkg.version}`.
-- [ ] **Step 2: Run** `npx vitest run tests/plugin/distribution.test.ts`. Expected: PASS on Windows locally. CI covers Ubuntu.
-- [ ] **Step 3: Commit** — `test: verify offline launcher start from the packed release`
+- [x] **Step 2: Run** `npx vitest run tests/plugin/distribution.test.ts`. Expected: PASS on Windows locally. CI covers Ubuntu.
+- [x] **Step 3: Commit** — `test: verify offline launcher start from the packed release`
 
 ### Task 9: Release process for the bootstrap asset and `stable` branch
 
