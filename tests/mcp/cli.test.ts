@@ -191,6 +191,8 @@ describe("guided install", () => {
   it("fails an unavailable target and reports skipped probes with --all", async () => {
     await fs.writeFile(path.join(homeDir, ".claude.json"), "{");
     await fs.mkdir(path.join(homeDir, ".codex"));
+    const stdin = Object.create(process.stdin, { isTTY: { value: false } });
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin);
     expect(await runCli(["install"])).toBe(1);
     expect(await fs.readdir(homeDir)).not.toContain(".breadcrumbs");
     vi.mocked(console.log).mockClear();
@@ -232,19 +234,30 @@ describe("guided install", () => {
     expect(output()).not.toMatch(/PATH|SetEnvironmentVariable|left unchanged/);
   });
 
-  it("ignores the running package's own npx shim", async () => {
+  it.each(["none", "foreign", "installed"])("skips npx shims before checking PATH for %s shims", async next => {
     const bin = path.join(homeDir, "node_modules", ".bin");
     await fs.mkdir(bin, { recursive: true });
-    await fs.writeFile(path.join(bin, "breadcrumbs"), "npx");
-    vi.stubEnv("PATH", bin);
+    for (const name of SHIM_NAMES) {
+      await fs.writeFile(path.join(bin, name), "npx");
+      if (next === "foreign") await fs.writeFile(path.join(homeDir, name), "other");
+    }
+    const dirs = [bin];
+    if (next !== "none") dirs.push(next === "foreign" ? homeDir : paths.bin);
+    vi.stubEnv("PATH", dirs.map(dir => process.platform === "win32" ? `"${dir}"` : dir).join(path.delimiter));
     await ensureInstalled({ root: paths.root });
     const scoped = path.join(homeDir, "node_modules/@scope/breadcrumbs");
     await fs.mkdir(path.join(scoped, "dist/src"), { recursive: true });
     await fs.copyFile(paths.launcher, path.join(scoped, "dist/src/launcher.js"));
     vi.spyOn(pkg, "PACKAGE_ROOT", "get").mockReturnValue(scoped);
     await installSelected({ homeDir, commandRunner, interactive: false });
-    expect(output()).not.toContain("left unchanged");
-    expect(output()).toMatch(/PATH|SetEnvironmentVariable/);
+    expect(output()).not.toContain(bin);
+    if (next === "foreign") {
+      for (const name of SHIM_NAMES) expect(output()).toContain(path.join(homeDir, name) + " was left unchanged.");
+    } else {
+      expect(output()).not.toContain("left unchanged");
+    }
+    if (next === "installed") expect(output()).not.toMatch(/PATH|SetEnvironmentVariable/);
+    else expect(output()).toMatch(/PATH|SetEnvironmentVariable/);
   });
 
   it("copies and hashes the active skill, reports enrollments and removes only Codex", async () => {

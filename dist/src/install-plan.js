@@ -5,13 +5,13 @@ import { pathExists } from "./fs-util.js";
 import { hermesStatus } from "./hermes.js";
 const hosts = ["claude", "codex", "hermes", "gemini", "antigravity"];
 const labels = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", gemini: "Gemini CLI", antigravity: "Antigravity" };
-export function findOnPath(name, env = process.env) {
+export function findOnPath(name, env = process.env, skipDir) {
     const extensions = [""];
     if (process.platform === "win32")
         extensions.push(...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";"));
     for (const entry of (env.PATH ?? "").split(path.delimiter)) {
         const dir = process.platform === "win32" ? entry.replace(/^"(.*)"$/, "$1") : entry;
-        if (!dir)
+        if (!dir || (skipDir && !path.relative(dir, skipDir)))
             continue;
         for (const ext of extensions) {
             const file = path.resolve(dir, name + ext);

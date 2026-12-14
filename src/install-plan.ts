@@ -28,12 +28,12 @@ export interface PlanRow {
 const hosts: HostName[] = ["claude", "codex", "hermes", "gemini", "antigravity"];
 const labels = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", gemini: "Gemini CLI", antigravity: "Antigravity" };
 
-export function findOnPath(name: string, env = process.env): string | undefined {
+export function findOnPath(name: string, env = process.env, skipDir?: string): string | undefined {
   const extensions = [""];
   if (process.platform === "win32") extensions.push(...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";"));
   for (const entry of (env.PATH ?? "").split(path.delimiter)) {
     const dir = process.platform === "win32" ? entry.replace(/^"(.*)"$/, "$1") : entry;
-    if (!dir) continue;
+    if (!dir || (skipDir && !path.relative(dir, skipDir))) continue;
     for (const ext of extensions) {
       const file = path.resolve(dir, name + ext);
       try {

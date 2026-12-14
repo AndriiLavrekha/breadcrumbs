@@ -199,15 +199,14 @@ function printPathGuidance(bin) {
     const ownBin = path.join(PACKAGE_ROOT, "..", "..", ".bin");
     let onPath = false;
     for (const name of SHIM_NAMES) {
-        const file = findOnPath(name);
+        const file = findOnPath(name, process.env, ownBin);
         if (!file)
             continue;
-        const directory = path.dirname(file);
-        if (!path.relative(directory, bin)) {
+        if (!path.relative(path.dirname(file), bin)) {
             if (name === "breadcrumbs")
                 onPath = true;
         }
-        else if (path.relative(directory, ownBin)) {
+        else {
             console.log(`${file} was left unchanged.`);
         }
     }
