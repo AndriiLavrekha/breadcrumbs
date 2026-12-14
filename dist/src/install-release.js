@@ -39,22 +39,43 @@ async function copyRelease(packageRoot, version, release) {
         if (await fs.lstat(source).catch(ignoreMissing))
             await fs.cp(source, target, { recursive: true });
     }
+    const files = await releaseHashes(staging);
+    await fs.writeFile(path.join(staging, "release.json"), JSON.stringify({ version, files }, null, 2) + "\n");
+    await publish(staging, release);
+    return [...Object.keys(files), "release.json"].map((name) => path.join(release, name));
+}
+async function releaseHashes(dir, published = false) {
     const files = {};
-    for (const name of await fs.readdir(staging, { recursive: true })) {
-        const file = path.join(staging, name);
+    for (const name of await fs.readdir(dir, { recursive: true })) {
+        const file = path.join(dir, name);
         const stat = await fs.lstat(file);
         if (stat.isDirectory())
+            continue;
+        if (name === "release.json" && published)
             continue;
         if (!stat.isFile() || name === "release.json")
             throw new Error("Invalid release entry: " + name);
         files[name.replaceAll("\\", "/")] = createHash("sha256").update(await fs.readFile(file)).digest("hex");
     }
-    if (!files["dist/src/cli.js"] || !files["dist/src/launcher.js"]) {
-        throw new Error("Incomplete Breadcrumbs package. Missing CLI or launcher.");
+    if (!files["package.json"] || !files["dist/src/cli.js"] || !files["dist/src/launcher.js"]) {
+        throw new Error("Incomplete Breadcrumbs package. Missing package.json, CLI or launcher.");
     }
-    await fs.writeFile(path.join(staging, "release.json"), JSON.stringify({ version, files }, null, 2) + "\n");
-    await publish(staging, release);
-    return [...Object.keys(files), "release.json"].map((name) => path.join(release, name));
+    return files;
+}
+export async function verifyRelease(release, version) {
+    await checkDirectory(release);
+    const marker = path.join(release, "release.json");
+    if (!(await fs.lstat(marker)).isFile())
+        throw new Error("Invalid release.json in " + release);
+    const manifest = JSON.parse(await readUtf8(marker));
+    if (manifest?.version !== version || !manifest.files || typeof manifest.files !== "object") {
+        throw new Error("Invalid release.json in " + release);
+    }
+    const hashes = await releaseHashes(release, true);
+    if (Object.keys(manifest.files).length !== Object.keys(hashes).length ||
+        Object.entries(hashes).some(([name, hash]) => manifest.files[name] !== hash)) {
+        throw new Error("Release files do not match release.json in " + release);
+    }
 }
 async function checkDirectory(dir) {
     if ((await fs.lstat(dir).catch(ignoreMissing))?.isSymbolicLink()) {
@@ -88,18 +109,32 @@ export async function ensureInstalled({ root, packageRoot = PACKAGE_ROOT, versio
         const marker = await fs.lstat(path.join(release, "release.json")).catch(ignoreMissing);
         if (!marker) {
             await fs.mkdir(paths.versions, { recursive: true });
+            const existing = await fs.realpath(release).catch(ignoreMissing);
+            if (existing && !path.relative(existing, await fs.realpath(packageRoot))) {
+                throw new Error("Missing release.json in the running package. Reinstall from an external package.");
+            }
             await fs.rm(release, { recursive: true, force: true });
             changed.push(...await copyRelease(packageRoot, version, release));
+        }
+        else if (current.kind === "missing") {
+            await verifyRelease(release, version);
         }
         else if (!marker.isFile()) {
             throw new Error("Invalid release.json in " + release);
         }
         async function writeBin(file, text, executable = false) {
-            const bytes = await fs.readFile(file).catch(ignoreMissing);
-            if (bytes?.equals(Buffer.from(text)))
-                return;
-            await writeTextAtomic(file, text);
-            if (executable)
+            const stat = await fs.lstat(file).catch(ignoreMissing);
+            if (stat && !stat.isFile())
+                throw new Error("Expected a regular file: " + file);
+            const needsMode = executable && process.platform !== "win32";
+            if (stat && (await fs.readFile(file)).equals(Buffer.from(text))) {
+                if (!needsMode || (stat.mode & 0o777) === 0o755)
+                    return;
+            }
+            else {
+                await writeTextAtomic(file, text);
+            }
+            if (needsMode)
                 await fs.chmod(file, 0o755);
             changed.push(file);
         }

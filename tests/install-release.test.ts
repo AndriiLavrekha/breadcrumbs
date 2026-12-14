@@ -92,6 +92,53 @@ describe("ensureInstalled", () => {
     await fs.access(path.join(release, "dist/src/cli.js"));
   });
 
+  it("preserves the running package when its release marker is missing", async () => {
+    await ensureInstalled({ root });
+    const alias = path.join(root, "alias");
+    await fs.symlink(release, alias, "junction");
+    await fs.unlink(path.join(release, "release.json"));
+    await expect(ensureInstalled({ root, packageRoot: alias })).rejects.toThrow(/reinstall.*external/i);
+    await fs.access(path.join(release, "dist/src/cli.js"));
+  });
+
+  it("verifies the entire staged release before first activation", async () => {
+    const marker = path.join(release, "release.json");
+    await fs.mkdir(release, { recursive: true });
+    await fs.writeFile(marker, "{}");
+    await expect(ensureInstalled({ root })).rejects.toThrow();
+    await expect(fs.stat(paths.state)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.unlink(marker);
+    await ensureInstalled({ root });
+    await fs.unlink(paths.state);
+    const manifest = JSON.parse(await fs.readFile(marker, "utf8"));
+    await fs.writeFile(marker, JSON.stringify({ ...manifest, version: "0.0.1" }));
+    await expect(ensureInstalled({ root })).rejects.toThrow();
+    await fs.writeFile(marker, JSON.stringify(manifest));
+    const file = path.join(release, "README.md");
+    const bytes = await fs.readFile(file);
+    await fs.writeFile(file, "tampered");
+    await expect(ensureInstalled({ root })).rejects.toThrow();
+    await expect(fs.stat(paths.state)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.writeFile(file, bytes);
+    expect((await ensureInstalled({ root })).changed).toEqual([paths.state]);
+  });
+
+  it.skipIf(process.platform === "win32")("repairs shim permissions without rewriting or following symlinks", async () => {
+    await ensureInstalled({ root });
+    const shim = path.join(paths.bin, "breadcrumbs");
+    await fs.chmod(shim, 0o600);
+    const before = await fs.stat(shim);
+    expect((await ensureInstalled({ root })).changed).toEqual([shim]);
+    expect((await fs.stat(shim)).mtimeMs).toBe(before.mtimeMs);
+    expect((await fs.stat(shim)).mode & 0o777).toBe(0o755);
+    const target = path.join(root, "external");
+    await fs.rename(shim, target);
+    await fs.chmod(target, 0o600);
+    await fs.symlink(target, shim);
+    await expect(ensureInstalled({ root })).rejects.toThrow();
+    expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+  });
+
   it("rejects unsafe versions before removing anything", async () => {
     await fs.mkdir(paths.versions);
     await fs.mkdir(paths.bin);
