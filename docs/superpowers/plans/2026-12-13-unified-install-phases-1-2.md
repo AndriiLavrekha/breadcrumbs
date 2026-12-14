@@ -144,7 +144,7 @@
   - It never falls back to another directory.
   - It declares `const LAUNCHER_CONTRACT = 1;`, which phase 3 will compare.
 
-- [ ] **Step 1: Write the failing tests** in `tests/install-release.test.ts`, each using a temp root whose path contains a space:
+- [x] **Step 1: Write the failing tests** in `tests/install-release.test.ts`, each using a temp root whose path contains a space:
   - `ensureInstalled({ root })` on an empty root creates `versions/<PACKAGE_VERSION>/package.json` with that version, `versions/<v>/release.json` (`{ version, files: { "<posix relpath>": "<sha256>" } }` covering every copied file), `bin/launcher.mjs` identical to `dist/src/launcher.js`, the six shims, and `state.json` with `active === PACKAGE_VERSION` and `integrations: []`. `changed` lists all of them.
   - A second call returns `changed: []`, and the mtimes are unchanged.
   - A pre-created `versions/.staging-x/partial.txt` is gone after the call, and `active` is still the copied version.
@@ -156,9 +156,9 @@
     - `[launcher, "bogus"]` exits 1. Its stderr contains `Unknown command: bogus` and does not contain `Breadcrumbs launcher:`.
     - With `state.json` deleted, the exit code is 1, stdout is empty, and stderr matches `/^Breadcrumbs launcher: /`.
   - The `.cmd` shim content is `@node "%~dp0launcher.mjs" %*\r\n`. The POSIX shim is `#!/bin/sh\nexec node "$(dirname "$0")/launcher.mjs" "$@"\n` with mode `0o755` on POSIX.
-- [ ] **Step 2: Run** `npx vitest run tests/install-release.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement `src/launcher.ts`** as specified above.
-- [ ] **Step 4: Implement `ensureInstalled` in `src/install-release.ts`.** Do the whole operation inside `enqueueWrite(paths.state, …)`:
+- [x] **Step 2: Run** `npx vitest run tests/install-release.test.ts`. Expected: FAIL.
+- [x] **Step 3: Implement `src/launcher.ts`** as specified above.
+- [x] **Step 4: Implement `ensureInstalled` in `src/install-release.ts`.** Do the whole operation inside `enqueueWrite(paths.state, …)`:
   1. Read the state. If it is `unreadable`, throw the Task 3 message before any write.
   2. Remove `versions/.staging-*` (a missing `versions/` is fine).
   3. If the state is ok and `active !== version`, return without changes.
@@ -169,8 +169,8 @@
      - `fs.rename` the staging directory to `versions/<v>`, retrying on `EPERM`, `EACCES` or `EBUSY` every 100 ms for up to 2 s (Windows antivirus briefly holds new directories), then failing with the original error.
   5. Create `bin/`. Then write the launcher (copied from `<packageRoot>/dist/src/launcher.js`) and the shims, each only when its bytes differ. Use `writeTextAtomic`, which creates files with mode `0o600`, then `chmod 0o755` the POSIX shims.
   6. Create the state when it is missing: `{ schema: 1, active: version, operationId: randomUUID(), integrations: [] }`.
-- [ ] **Step 5: Run `npm run build`**, then the test file. Expected: PASS. `git status dist` shows only `dist/src/launcher.js` and `dist/src/install-release.js` added.
-- [ ] **Step 6: Commit** — `feat: install release and launcher into the Breadcrumbs home`
+- [x] **Step 5: Run `npm run build`**, then the test file. Expected: PASS. `git status dist` shows only `dist/src/launcher.js` and `dist/src/install-release.js` added.
+- [x] **Step 6: Commit** — `feat: install release and launcher into the Breadcrumbs home`
 
 ### Task 5: Managed integrations use the launcher
 
