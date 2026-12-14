@@ -184,7 +184,7 @@
 - Consumes: `ensureInstalled`, `homePaths`, `resolveInstallHome` (Tasks 3–4).
 - Produces: `type LaunchSpec = { kind: "npx"; spec: string } | { kind: "launcher"; path: string }` (module-private). User scope always writes `{ kind: "launcher", path: options.launcher }`. Project scope writes `{ kind: "npx", spec: PACKAGE_SPEC }`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/file-install-launcher.test.ts`. Each uses a temp `homeDir` and passes `launcher = "C:\\Users\\Jane Doe\\.breadcrumbs\\bin\\launcher.mjs"` explicitly, on every platform:
+- [x] **Step 1: Write the failing tests** in `tests/file-install-launcher.test.ts`. Each uses a temp `homeDir` and passes `launcher = "C:\\Users\\Jane Doe\\.breadcrumbs\\bin\\launcher.mjs"` explicitly, on every platform:
   - Claude `~/.claude.json` gets `mcpServers.breadcrumbs` deep-equal to `{ type: "stdio", command: "node", args: [launcher, "mcp"], env: { PROJECT_PROGRESS_ROOTS: roots } }`.
   - The Codex `config.toml` block contains `command = "node"` and `args = [${JSON.stringify(launcher)}, "mcp"]`, and a TOML parse of that line (via `JSON.parse` of the array) returns the launcher path unchanged.
   - The bootstrap block contains `` `node "${launcher}" init . --project "<project name>"` `` and `` `node "${launcher}" state set . --state opted-out` ``, and no `npx`.
@@ -193,20 +193,20 @@
   - `uninstall` removes launcher-form entries.
   - The project scope `.mcp.json` still uses `npx -y PACKAGE_SPEC mcp`.
   - Hermes, using the existing fake `commandRunner` pattern from `tests/mcp/cli.test.ts`: the `mcp add` argv equals `["mcp","add","breadcrumbs","--command","node","--env",`PROJECT_PROGRESS_ROOTS=${roots}`,"--args",launcher,"mcp"]`.
-- [ ] **Step 2: Run** `npx vitest run tests/file-install-launcher.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `npx vitest run tests/file-install-launcher.test.ts`. Expected: FAIL.
+- [x] **Step 3: Implement.**
   - `managedSpec` returns a `LaunchSpec`. It accepts the npx forms it accepts today, plus `{ kind: "launcher" }` for a path where `path.win32.isAbsolute(p) || path.posix.isAbsolute(p)` holds and `/[\\/]bin[\\/]launcher\.mjs$/` matches. The win32 check is needed so the Windows test path is still recognized on Ubuntu CI.
   - In `editServers`, read the candidate from `args[0]` when `command === "node"`, and from `args[1]` when `command === "npx"` (today it always reads `args[1]`).
   - Recognize the bootstrap's launcher form with `/node "(.+?)" init \. --project/`.
   - Recognize the TOML's launcher form with `/^args = \[("(?:[^"\\]|\\.)*"), "mcp"\]$/m`, followed by `JSON.parse`. A parse failure is `modified(file)`.
   - Keep the full template-equality check for every form.
-- [ ] **Step 4: Update `tests/mcp/cli.test.ts`** expectations that assert `npx` in user-scope output. Find them with `grep -n npx`. They include:
+- [x] **Step 4: Update `tests/mcp/cli.test.ts`** expectations that assert `npx` in user-scope output. Find them with `grep -n npx`. They include:
   - the Claude bootstrap and `mcpServers` expectations (around line 609);
   - the Hermes `mcp add` argv lists (around lines 690, 746, 905 and 976). These now expect `--command node`, one `--env` value and `--args <launcher> mcp`, where `launcher = homePaths(process.env.BREADCRUMBS_HOME!).launcher`, the home set in `tests/setup.ts`.
 
   Leave fixtures that build a v0.9.0 npx block as input. They still exercise adoption.
-- [ ] **Step 5: Run** `npm test` and `npm run typecheck`. Expected: all PASS.
-- [ ] **Step 6: Run `npm run build` and commit** — `feat: point managed integrations at the Breadcrumbs launcher`
+- [x] **Step 5: Run** `npm test` and `npm run typecheck`. Expected: all PASS.
+- [x] **Step 6: Run `npm run build` and commit** — `feat: point managed integrations at the Breadcrumbs launcher`
 
 ### Task 6: Host detection and install plan
 

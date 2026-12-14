@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { pathExists } from "./fs-util.js";
-import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_SPEC, PACKAGE_VERSION } from "./package.js";
+import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_VERSION } from "./package.js";
 import type { CommandRunner, CommandRunnerOptions, DoctorCheck, InstallOptions, StatusOptions, StatusResult, UninstallOptions } from "./cli.js";
 
 const HERMES_SKILL_NAME = "breadcrumbs";
@@ -147,7 +147,7 @@ async function removeAddedServer(commandRunner: CommandRunner, reason: string): 
   throw new Error(reason);
 }
 
-export async function installHermes(options: InstallOptions, roots: string): Promise<string[]> {
+export async function installHermes(options: InstallOptions, roots: string, launcher: string): Promise<string[]> {
   const writtenFiles: string[] = [];
   const commandRunner = options.commandRunner ?? defaultCommandRunner;
   const collisions: string[] = [];
@@ -185,13 +185,11 @@ export async function installHermes(options: InstallOptions, roots: string): Pro
       "add",
       HERMES_MCP_NAME,
       "--command",
-      "npx",
+      "node",
       "--env",
       `PROJECT_PROGRESS_ROOTS=${roots}`,
-      "npm_config_allow_remote=root",
       "--args",
-      "-y",
-      PACKAGE_SPEC,
+      launcher,
       "mcp"
     ], { stdin: "y\n" });
 

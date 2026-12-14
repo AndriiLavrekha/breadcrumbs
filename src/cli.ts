@@ -12,7 +12,9 @@ import { planCompaction, readProgressFiles } from "./compact.js";
 import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
-import { changeManagedFiles, fileProviderStatus } from "./file-install.js";
+import { homePaths, resolveInstallHome } from "./install-home.js";
+import { ensureInstalled } from "./install-release.js";
+import { changeManagedFiles, fileProviderStatus, requireLauncher } from "./file-install.js";
 import {
   listProjectTrackingStates,
   resetProjectTrackingState,
@@ -52,6 +54,9 @@ export type CommandRunner = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface InstallOptions {
+  launcher?: string;
+  breadcrumbsHome?: string;
+  skillSource?: string;
   agent?: AgentTarget;
   homeDir?: string;
   cwd?: string;
@@ -227,8 +232,14 @@ export async function installAgent(options: InstallOptions = {}): Promise<Instal
   if (agent === "hermes" && options.scope === "project") {
     throw new Error("Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported.");
   }
+  if (options.scope !== "project" && options.launcher === undefined) {
+    const root = path.resolve(resolveInstallHome(options));
+    const { activeVersion } = await ensureInstalled({ root });
+    const paths = homePaths(root);
+    options = { ...options, launcher: paths.launcher, skillSource: options.skillSource ?? paths.release(activeVersion) };
+  }
   const writtenFiles = agent === "hermes"
-    ? await installHermes(options, roots)
+    ? await installHermes(options, roots, requireLauncher(options.launcher))
     : await changeManagedFiles(agent, homeDirectory(options), options, roots, false);
   return { agent, writtenFiles };
 }
