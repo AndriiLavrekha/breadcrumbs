@@ -6,7 +6,7 @@ Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is g
 
 - [ ] Download both `andriilavrekha-breadcrumbs-X.Y.Z.tgz` and `breadcrumbs.tgz` from the release.
 - [ ] Verify both SHA-256 digests match each other and their entries in `SHA256SUMS`.
-- [ ] After CI passes, confirm `git ls-remote origin stable` reports the commit from `git rev-parse vX.Y.Z^{commit}`. Never move `stable` for release candidates.
+- [ ] After CI passes, confirm `git ls-remote origin stable` reports the commit from `git rev-parse "vX.Y.Z^{commit}"`. Never move `stable` for release candidates.
 - [ ] For v0.10.0, switch the README marketplace commands to `https://github.com/AndriiLavrekha/breadcrumbs.git#stable` for Claude Code and `--ref stable` for Codex only after the remote branch exists. Record that `install -g claude` now enrolls an existing native plugin in the release notes.
 
 ## Breadcrumbs v0.9.0 stable
