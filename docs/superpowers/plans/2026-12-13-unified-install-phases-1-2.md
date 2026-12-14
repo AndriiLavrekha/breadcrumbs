@@ -106,7 +106,7 @@
   ```
   Callers hold `enqueueWrite(paths.state, …)` around the read, modify and write sequence. `writeInstallState` itself takes no lock.
 
-- [ ] **Step 1: Write the failing tests** in `tests/install-home.test.ts`:
+- [x] **Step 1: Write the failing tests** in `tests/install-home.test.ts`:
   - `resolveInstallHome({ breadcrumbsHome: "X" })` returns `X`. `{ env: { BREADCRUMBS_HOME: "Y" }, homeDir: "H" }` returns `Y`. `{ env: {}, homeDir: "H" }` returns `path.join("H", ".breadcrumbs")`.
   - `homePaths(r).launcher === path.join(r, "bin", "launcher.mjs")` and `.release("0.10.0") === path.join(r, "versions", "0.10.0")`.
   - A missing file gives `{ kind: "missing" }`.
@@ -114,10 +114,10 @@
   - `"{not json"`, `{ "schema": 2, … }` and `{ "schema": 1 }` with no `active` each give `kind: "unreadable"`. In each case `writeInstallState` rejects with `/state\.json.*left unchanged/` and the file bytes are identical afterwards.
   - `enroll` replaces an entry with the same `host`, `profile`, `scope` and `component`, and appends otherwise.
   - `profileId("claude", "H")` is `"H/.claude"` (forward slashes) and `profileId("codex", "H")` is `"H/.codex"`. `profileId("hermes", "H", { HERMES_HOME: "Z" })` is `"Z"`, and `"active"` when `HERMES_HOME` is unset. Hermes resolves its own profile ([glossary](../../glossary.md)).
-- [ ] **Step 2: Run** `npx vitest run tests/install-home.test.ts`. Expected: FAIL (module not found).
-- [ ] **Step 3: Implement `src/install-home.ts`.** `homeDir` defaults to `env.HOME ?? env.USERPROFILE`, the same lookup as `homeDirectory()` in `src/cli.ts`, so the CLI and the home agree. Validation accepts `schema === 1`, an `active` matching `/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/`, a string `operationId` and an array `integrations`. Write with `writeTextAtomic` as `JSON.stringify(state, null, 2) + "\n"`, compared first against the current bytes. Create the root directory first. `operationId` is set once, when Task 4 creates the state (`crypto.randomUUID()`). Nothing in phase 2 changes it or sets `lastVerified`, so repeated installs produce identical bytes.
-- [ ] **Step 4: Run** the same command, then `npm run build` (CI requires committed `dist/` to match a clean build). Expected: PASS.
-- [ ] **Step 5: Commit** `src/`, `dist/` and tests — `feat: add installation home and state file`
+- [x] **Step 2: Run** `npx vitest run tests/install-home.test.ts`. Expected: FAIL (module not found).
+- [x] **Step 3: Implement `src/install-home.ts`.** `homeDir` defaults to `env.HOME ?? env.USERPROFILE`, the same lookup as `homeDirectory()` in `src/cli.ts`, so the CLI and the home agree. Validation accepts `schema === 1`, an `active` matching `/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/`, a string `operationId` and an array `integrations`. Write with `writeTextAtomic` as `JSON.stringify(state, null, 2) + "\n"`, compared first against the current bytes. Create the root directory first. `operationId` is set once, when Task 4 creates the state (`crypto.randomUUID()`). Nothing in phase 2 changes it or sets `lastVerified`, so repeated installs produce identical bytes.
+- [x] **Step 4: Run** the same command, then `npm run build` (CI requires committed `dist/` to match a clean build). Expected: PASS.
+- [x] **Step 5: Commit** `src/`, `dist/` and tests — `feat: add installation home and state file`
 
 ### Task 4: Release copy, launcher and shims
 

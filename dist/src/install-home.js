@@ -1,0 +1,75 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { readUtf8, writeTextAtomic } from "./fs-util.js";
+export function resolveInstallHome(options = {}) {
+    const env = options.env ?? process.env;
+    const root = options.breadcrumbsHome ?? env.BREADCRUMBS_HOME;
+    if (root)
+        return root;
+    const homeDir = options.homeDir ?? env.HOME ?? env.USERPROFILE;
+    if (!homeDir)
+        throw new Error("Could not determine the user home directory.");
+    return path.join(homeDir, ".breadcrumbs");
+}
+export function homePaths(root) {
+    const bin = path.join(root, "bin");
+    const versions = path.join(root, "versions");
+    return {
+        root,
+        bin,
+        launcher: path.join(bin, "launcher.mjs"),
+        state: path.join(root, "state.json"),
+        pending: path.join(root, "pending.json"),
+        versions,
+        backups: path.join(root, "backups"),
+        release: (version) => path.join(versions, version)
+    };
+}
+async function loadState(file) {
+    try {
+        const text = await readUtf8(file);
+        const state = JSON.parse(text);
+        if (state?.schema !== 1 || typeof state.active !== "string" ||
+            !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(state.active) ||
+            typeof state.operationId !== "string" || !Array.isArray(state.integrations)) {
+            throw new Error("Invalid or unsupported installation state.");
+        }
+        return { result: { kind: "ok", state }, text };
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return { result: { kind: "missing" } };
+        const reason = `${file} could not be read and was left unchanged. Check permissions, restore a valid backup or use a compatible Breadcrumbs version.`;
+        return { result: { kind: "unreadable", reason } };
+    }
+}
+export async function readInstallState(root) {
+    return (await loadState(homePaths(root).state)).result;
+}
+// Callers lock the entire read-modify-write sequence with enqueueWrite.
+export async function writeInstallState(root, state) {
+    const file = homePaths(root).state;
+    const { result, text } = await loadState(file);
+    if (result.kind === "unreadable")
+        throw new Error(result.reason);
+    const next = JSON.stringify(state, null, 2) + "\n";
+    if (text === next)
+        return false;
+    await fs.mkdir(root, { recursive: true });
+    await writeTextAtomic(file, next, result.kind === "missing");
+    return true;
+}
+export function enroll(state, integration) {
+    const integrations = [...state.integrations];
+    const index = integrations.findIndex((entry) => entry.host === integration.host && entry.profile === integration.profile &&
+        entry.scope === integration.scope && entry.component === integration.component);
+    if (index === -1)
+        integrations.push(integration);
+    else
+        integrations[index] = integration;
+    return { ...state, integrations };
+}
+export function profileId(host, homeDir, env = process.env) {
+    const profile = host === "hermes" ? env.HERMES_HOME ?? "active" : path.join(homeDir, `.${host}`);
+    return profile.replaceAll("\\", "/");
+}
