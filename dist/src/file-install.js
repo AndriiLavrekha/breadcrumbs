@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { enqueueWrite, pathExists, readUtf8, writeTextAtomic } from "./fs-util.js";
 import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_ROOT, PACKAGE_SPEC, releasePackage } from "./package.js";
+import { homePaths, readInstallState, resolveInstallHome } from "./install-home.js";
 const BOOTSTRAP_START = "<!-- breadcrumbs:start -->";
 const BOOTSTRAP_END = "<!-- breadcrumbs:end -->";
 const CODEX_MCP_START = "# breadcrumbs:mcp:start";
@@ -104,9 +105,8 @@ function parseSetting(file, value) {
 }
 function editBlock(file, raw, agent, roots, launch, remove) {
     const [start, end] = roots === undefined ? [BOOTSTRAP_START, BOOTSTRAP_END] : [CODEX_MCP_START, CODEX_MCP_END];
-    const generated = roots === undefined ? bootstrapBlock(agent, launch) : codexMcpBlock(roots, launch);
     const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
-    const block = generated.replace(/\n/g, eol);
+    const block = (previous) => (roots ? codexMcpBlock(roots(previous), launch) : bootstrapBlock(agent, launch)).replace(/\n/g, eol);
     let result = raw;
     for (const [open, close] of [[start, end], LEGACY_MARKERS[start]]) {
         const first = result.indexOf(open);
@@ -121,12 +121,16 @@ function editBlock(file, raw, agent, roots, launch, remove) {
             modified(file);
         if (open === start) {
             const current = result.slice(first, last + close.length).replace(/\r\n/g, "\n");
+            let previous;
             if (start === CODEX_MCP_START) {
                 const previousRoots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
                 const launcher = current.match(/^args = \[("(?:[^"\\]|\\.)*"), "mcp"\]$/m)?.[1];
                 const spec = managedSpec(file, launcher ? parseSetting(file, launcher)
                     : current.match(/^args = \["-y", "([^"]+)", "mcp"\]$/m)?.[1]);
-                if (!previousRoots || current !== codexMcpBlock(parseSetting(file, previousRoots), spec))
+                if (!previousRoots)
+                    modified(file);
+                previous = parseSetting(file, previousRoots);
+                if (current !== codexMcpBlock(previous, spec))
                     modified(file);
             }
             else {
@@ -136,7 +140,7 @@ function editBlock(file, raw, agent, roots, launch, remove) {
                     modified(file);
             }
             if (!remove)
-                return before + block + after;
+                return before + block(previous) + after;
         }
         result = before.replace(/(\r?\n)\r?\n$/, "$1") + after.replace(/^\r?\n/, "");
     }
@@ -145,7 +149,7 @@ function editBlock(file, raw, agent, roots, launch, remove) {
     if (start === CODEX_MCP_START && /^\s*\[\s*mcp_servers\s*\.\s*["']?breadcrumbs["']?\s*[.\]]/m.test(result))
         modified(file);
     const separator = !result ? "" : result.endsWith("\n") ? eol : eol + eol;
-    return result + separator + block + eol;
+    return result + separator + block() + eol;
 }
 function jsonObject(file, text) {
     const parsed = text.trim() ? JSON.parse(text.replace(/^\uFEFF/, "")) : {};
@@ -165,9 +169,10 @@ function editServers(file, raw, roots, launch, remove, legacyBootstrap) {
             !legacy.args.some((arg) => /^github:AndriiLavrekha\/(awesome-progress-tracker|breadcrumbs)$/.test(arg)))
             modified(file);
     }
+    let previousRoots;
     if (MCP_SERVER_NAME in entries) {
         const current = entries[MCP_SERVER_NAME];
-        const previousRoots = current?.env?.PROJECT_PROGRESS_ROOTS;
+        previousRoots = current?.env?.PROJECT_PROGRESS_ROOTS;
         const spec = managedSpec(file, current?.args?.[current.command === "node" ? 0 : 1]);
         if (typeof previousRoots !== "string" ||
             !isDeepStrictEqual(current, mcpServerConfig(previousRoots, spec)))
@@ -178,7 +183,7 @@ function editServers(file, raw, roots, launch, remove, legacyBootstrap) {
     if (remove)
         delete entries[MCP_SERVER_NAME];
     else
-        entries[MCP_SERVER_NAME] = mcpServerConfig(roots, launch);
+        entries[MCP_SERVER_NAME] = mcpServerConfig(roots(previousRoots), launch);
     delete entries[LEGACY_MCP_SERVER_NAME];
     config.mcpServers = entries;
     return JSON.stringify(config, null, 2) + "\n";
@@ -247,6 +252,7 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
     const launch = options.scope === "project" || remove
         ? { kind: "npx", spec: PACKAGE_SPEC }
         : { kind: "launcher", path: requireLauncher(options.launcher) };
+    const selectRoots = (previous) => options.scope === "project" ? roots : options.roots ?? previous ?? roots;
     return enqueueWrite(mcpConfig, async () => {
         const edits = [];
         let legacyBootstrap = false;
@@ -259,9 +265,22 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
             }
             if (agent === "codex") {
                 const current = await snapshot(skill);
-                const installed = await readUtf8(path.join(options.skillSource ?? PACKAGE_ROOT, "skills", "breadcrumbs", "SKILL.md"));
-                if (current !== undefined && current.replace(/\r\n/g, "\n") !== installed.replace(/\r\n/g, "\n"))
-                    modified(skill);
+                const skillPath = path.join("skills", "breadcrumbs", "SKILL.md");
+                const installed = await readUtf8(path.join(options.skillSource ?? PACKAGE_ROOT, skillPath));
+                const normalized = current?.replace(/\r\n/g, "\n");
+                if (normalized !== undefined && normalized !== installed.replace(/\r\n/g, "\n")) {
+                    if (!remove)
+                        modified(skill);
+                    const root = resolveInstallHome({ homeDir, breadcrumbsHome: options.breadcrumbsHome });
+                    const state = await readInstallState(root);
+                    if (state.kind === "unreadable")
+                        throw new Error(state.reason);
+                    if (state.kind === "missing")
+                        modified(skill);
+                    const active = await snapshot(path.join(homePaths(root).release(state.state.active), skillPath));
+                    if (normalized !== active?.replace(/\r\n/g, "\n"))
+                        modified(skill);
+                }
                 edits.push({ file: skill, before: current, after: remove ? undefined : installed });
                 const legacy = await snapshot(legacySkill);
                 if (legacy !== undefined) {
@@ -274,8 +293,8 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
         const before = await snapshot(mcpConfig);
         if (!remove || before !== undefined) {
             const after = agent === "codex" && options.scope !== "project"
-                ? editBlock(mcpConfig, before ?? "", agent, roots, launch, remove)
-                : editServers(mcpConfig, before ?? "", roots, launch, remove, legacyBootstrap);
+                ? editBlock(mcpConfig, before ?? "", agent, selectRoots, launch, remove)
+                : editServers(mcpConfig, before ?? "", selectRoots, launch, remove, legacyBootstrap);
             edits.push({ file: mcpConfig, before, after });
         }
         await applyPlan(edits);

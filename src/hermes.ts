@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { pathExists } from "./fs-util.js";
+import path from "node:path";
+import { pathExists, readUtf8 } from "./fs-util.js";
 import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_VERSION } from "./package.js";
 import type { CommandRunner, CommandRunnerOptions, DoctorCheck, InstallOptions, StatusOptions, StatusResult, UninstallOptions } from "./cli.js";
 
@@ -60,8 +61,13 @@ export const defaultCommandRunner: CommandRunner = async (command, args, options
   });
 };
 
-function hermesSkillUrl(): string {
-  return `https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v${PACKAGE_VERSION}/skills/breadcrumbs/SKILL.md`;
+async function hermesSkillUrl(skillSource?: string): Promise<string> {
+  const version = skillSource === undefined ? PACKAGE_VERSION
+    : JSON.parse(await readUtf8(path.join(skillSource, "package.json")))?.version;
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) {
+    throw new Error("Invalid Hermes skill version.");
+  }
+  return `https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v${version}/skills/breadcrumbs/SKILL.md`;
 }
 
 function stripAnsi(value: string): string {
@@ -151,6 +157,7 @@ export async function installHermes(options: InstallOptions, roots: string, laun
   const writtenFiles: string[] = [];
   const commandRunner = options.commandRunner ?? defaultCommandRunner;
   const collisions: string[] = [];
+  const skillUrl = options.mcpOnly ? undefined : await hermesSkillUrl(options.skillSource);
 
   if (!options.mcpOnly) {
     const skillList = await runHermesCommand(commandRunner, ["skills", "list", "--source", "hub"]);
@@ -174,8 +181,8 @@ export async function installHermes(options: InstallOptions, roots: string, laun
     throw new Error(collisions.join("\n"));
   }
 
-  if (!options.mcpOnly) {
-    await runHermesCommand(commandRunner, ["skills", "install", hermesSkillUrl(), "--name", HERMES_SKILL_NAME, "--yes"]);
+  if (skillUrl) {
+    await runHermesCommand(commandRunner, ["skills", "install", skillUrl, "--name", HERMES_SKILL_NAME, "--yes"]);
     writtenFiles.push(`Hermes skill: ${HERMES_SKILL_NAME}`);
   }
 

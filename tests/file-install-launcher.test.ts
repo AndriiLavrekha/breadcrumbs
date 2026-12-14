@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installAgent, uninstallAgent } from "../src/cli.js";
+import { type CommandRunner, installAgent, uninstallAgent } from "../src/cli.js";
+import { homePaths, writeInstallState } from "../src/install-home.js";
 import { PACKAGE_SPEC, releasePackage } from "../src/package.js";
 
 const launcher = "C:\\Users\\Jane Doe\\.breadcrumbs\\bin\\launcher.mjs";
@@ -126,6 +127,54 @@ describe("managed launcher", () => {
     await expect(installAgent({ homeDir, agent, launcher: PACKAGE_SPEC, commandRunner })).rejects.toThrow(/launcher/);
     expect(commandRunner).not.toHaveBeenCalled();
     expect(await fs.readdir(homeDir)).toEqual([]);
+  });
+
+  it.each(["claude", "codex"] as const)("preserves %s roots until explicitly overridden", async (agent) => {
+    const options = { agent, homeDir, launcher, mcpOnly: true };
+    const file = path.join(homeDir, agent === "codex" ? ".codex/config.toml" : ".claude.json");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, agent === "codex" ? toml : json);
+    for (const cwd of ["other", "another"]) {
+      await installAgent({ ...options, cwd });
+      expect(await fs.readFile(file, "utf8")).toContain(roots);
+    }
+    await installAgent({ ...options, roots: "C:/new" });
+    expect(await fs.readFile(file, "utf8")).toContain("C:/new");
+  });
+
+  it("only removes a Codex skill matching a known release", async () => {
+    const breadcrumbsHome = path.join(homeDir, "other-home");
+    const options = { homeDir, agent: "codex" as const, breadcrumbsHome };
+    const active = "0.9.9";
+    const skill = path.join("skills", "breadcrumbs", "SKILL.md");
+    const source = path.join(homePaths(breadcrumbsHome).release(active), skill);
+    const copy = path.join(homeDir, ".codex", skill);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "active release");
+    await writeInstallState(breadcrumbsHome, { schema: 1, active, operationId: "test", integrations: [] });
+    await installAgent(options);
+    await fs.writeFile(copy, "manual edit");
+    await expect(uninstallAgent(options)).rejects.toThrow(/modified/);
+    expect(await fs.readFile(copy, "utf8")).toBe("manual edit");
+    await fs.writeFile(copy, "active release");
+    expect((await uninstallAgent(options)).changedFiles).toContain(copy);
+  });
+
+  it("uses the selected Hermes skill tag and rejects invalid versions before mutation", async () => {
+    const commandRunner = vi.fn<CommandRunner>();
+    const options = { homeDir, launcher, agent: "hermes" as const, skillSource: homeDir, commandRunner };
+    const manifest = path.join(homeDir, "package.json");
+    await fs.writeFile(manifest, JSON.stringify({ version: "../other" }));
+    await expect(installAgent(options)).rejects.toThrow(/version/);
+    expect(commandRunner).not.toHaveBeenCalled();
+    await fs.writeFile(manifest, JSON.stringify({ version: "0.9.9-rc.2" }));
+    commandRunner.mockImplementation(async (_, args) => ({
+      stdout: args[0] === "skills" ? "No skills installed.\n" : commandRunner.mock.calls.length === 5
+        ? "NAME STATUS\nbreadcrumbs enabled\n" : "No MCP servers configured.\n",
+      stderr: ""
+    }));
+    await installAgent(options);
+    expect(commandRunner.mock.calls[2][1][2]).toContain("/v0.9.9-rc.2/skills/breadcrumbs/SKILL.md");
   });
 
   it("copies the selected skill", async () => {

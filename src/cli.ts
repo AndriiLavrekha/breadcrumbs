@@ -94,6 +94,7 @@ export interface StatusResult {
 export type InstallScope = "user" | "project";
 
 export interface UninstallOptions {
+  breadcrumbsHome?: string;
   agent?: AgentTarget;
   homeDir?: string;
   commandRunner?: CommandRunner;
