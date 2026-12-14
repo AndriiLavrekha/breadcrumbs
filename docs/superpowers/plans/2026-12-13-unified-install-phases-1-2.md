@@ -230,7 +230,7 @@
   export function findOnPath(name: string, env?: NodeJS.ProcessEnv): string | undefined
   ```
 
-- [ ] **Step 1: Write the failing tests** in `tests/install-plan.test.ts`. `planInstall` is pure, so give it detection fixtures. Expected outcomes:
+- [x] **Step 1: Write the failing tests** in `tests/install-plan.test.ts`. `planInstall` is pure, so give it detection fixtures. Expected outcomes:
 
   | Setup | Expected |
   | --- | --- |
@@ -253,10 +253,10 @@
     - `hosts: ["codex"]` never calls the runner.
     - Hermes is detected when `hermes --version` succeeds and is absent when it throws.
     - Gemini CLI and Antigravity are detected through `findOnPath` with a stubbed `PATH` containing fake `gemini` and `agy` files.
-- [ ] **Step 2: Run** `npx vitest run tests/install-plan.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `findOnPath` walks `env.PATH` split on `path.delimiter`. On Windows it also tries each `PATHEXT` extension. The order of rows is claude, codex, hermes, gemini, antigravity.
-- [ ] **Step 4: Run** the tests, `npm run typecheck`, then `npm run build`. Expected: PASS, and `dist/src/install-plan.js` and `dist/src/file-install.js` changed.
-- [ ] **Step 5: Commit** `src/`, `dist/` and tests — `feat: detect hosts and plan installation`
+- [x] **Step 2: Run** `npx vitest run tests/install-plan.test.ts`. Expected: FAIL.
+- [x] **Step 3: Implement.** `findOnPath` walks `env.PATH` split on `path.delimiter`. On Windows it also tries each `PATHEXT` extension. The order of rows is claude, codex, hermes, gemini, antigravity.
+- [x] **Step 4: Run** the tests, `npm run typecheck`, then `npm run build`. Expected: PASS, and `dist/src/install-plan.js` and `dist/src/file-install.js` changed.
+- [x] **Step 5: Commit** `src/`, `dist/` and tests — `feat: detect hosts and plan installation`
 
 ### Task 7: Install command wiring, PATH guidance, status and doctor
 

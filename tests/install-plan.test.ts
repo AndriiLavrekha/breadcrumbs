@@ -1,0 +1,123 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { detectHosts, findOnPath, planInstall, renderPlan, type Detection } from "../src/install-plan.js";
+import { claudePluginInstalled } from "../src/file-install.js";
+
+describe("installation plan", () => {
+  const clean = { detected: true, supported: true, managed: false };
+  const hosts: Detection[] = [
+    { ...clean, host: "claude" },
+    { ...clean, host: "codex" },
+    { ...clean, host: "hermes" },
+    { ...clean, host: "gemini", supported: false },
+    { ...clean, host: "antigravity", supported: false }
+  ];
+
+  it("numbers the picker and selects only supported detections", () => {
+    const rows = planInstall(hosts, { interactive: true });
+    expect(rows.map(row => row.selected)).toEqual([true, true, true, false, false]);
+    expect(rows.map(row => row.action)).toEqual([
+      "Install bootstrap and MCP", "Install bootstrap and MCP", "Install skill and MCP",
+      "Not yet supported", "Not yet supported"
+    ]);
+    expect(rows.slice(3).every(row => !row.selectable)).toBe(true);
+    expect(rows[1].index).toBe(2);
+    const output = renderPlan(rows, "my home", "my launcher");
+    expect(output).toContain("Home     my home\nLauncher my launcher");
+    expect(output).toContain("Gemini CLI");
+  });
+
+  it("keeps the unattended Claude default and respects explicit targets and --all", () => {
+    const missing = [{ ...hosts[0], detected: false }, ...hosts.slice(1)];
+    for (const [options, expected] of [
+      [{}, ["claude"]], [{ agent: "codex" }, ["codex"]], [{ all: true }, ["codex", "hermes"]]
+    ] as const) {
+      const rows = planInstall(missing, { interactive: false, ...options });
+      expect(rows.filter(row => row.selected).map(row => row.host)).toEqual(expected);
+    }
+  });
+
+  it("skips existing Hermes registrations unless explicitly targeted", () => {
+    const registered = [{ ...hosts[2], managed: true }];
+    for (const options of [{ interactive: true }, { interactive: false, all: true }]) {
+      expect(planInstall(registered, options)[0]).toMatchObject({
+        selected: false, selectable: false, action: "Already registered: left unchanged"
+      });
+    }
+    expect(planInstall(registered, { interactive: false, agent: "hermes" })[0].selected).toBe(true);
+  });
+
+  it("coordinates native plugins even alongside managed files", () => {
+    const rows = planInstall([
+      { ...hosts[0], native: {} }, { ...hosts[1], native: {}, managed: true }
+    ], { interactive: true });
+    expect(rows[0].action).toBe("Coordinate through Claude Code");
+    expect(rows[1]).toMatchObject({
+      action: "Coordinate through Codex", note: "Duplicate: managed integration left unchanged"
+    });
+    expect(planInstall([{ ...hosts[0], managed: true }], { interactive: true })[0].action)
+      .toBe("Update managed integration");
+  });
+});
+
+describe("offline host detection", () => {
+  let homeDir: string;
+  const commandRunner = vi.fn(async (_command: string, args: string[]) => ({
+    stdout: args[0] === "skills" ? "breadcrumbs" : "", stderr: ""
+  }));
+  beforeEach(async () => {
+    homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "install-plan-"));
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    commandRunner.mockClear();
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fs.rm(homeDir, { recursive: true, force: true });
+  });
+
+  it("recognizes only present user or unscoped Claude plugin records", async () => {
+    const plugins = path.join(homeDir, ".claude", "plugins");
+    await fs.mkdir(plugins, { recursive: true });
+    const record = { version: "0.9.0", installPath: plugins };
+    const register = (...entries: object[]) => fs.writeFile(path.join(plugins, "installed_plugins.json"),
+      JSON.stringify({ plugins: { "breadcrumbs@breadcrumbs": entries } }));
+    await register({ ...record, scope: "project" }, { installPath: path.join(homeDir, "missing") });
+    expect(await claudePluginInstalled(homeDir)).toEqual({ installed: false });
+    await register(record);
+    expect(await claudePluginInstalled(homeDir)).toEqual({ installed: true, version: "0.9.0" });
+    await register({ ...record, scope: "user" });
+    expect(await detectHosts({ homeDir, commandRunner, env: {}, hosts: ["claude"] }))
+      .toMatchObject([{ detected: true, native: { version: "0.9.0" }, managed: false }]);
+  });
+
+  it("requires the Codex table and reports a version only for an unambiguous cache", async () => {
+    const cache = path.join(homeDir, ".codex/plugins/cache/breadcrumbs/breadcrumbs");
+    await fs.mkdir(path.join(cache, "0.9.0"), { recursive: true });
+    await fs.writeFile(path.join(cache, "info"), "");
+    const detect = async () => (await detectHosts({ homeDir, commandRunner, hosts: ["codex"], env: {} }))[0];
+    expect((await detect()).native).toBeUndefined();
+    await fs.writeFile(path.join(homeDir, ".codex/config.toml"), '[plugins."breadcrumbs@breadcrumbs"]\nenabled = true\n');
+    expect(await detect()).toMatchObject({ detected: true, native: { version: "0.9.0" } });
+    await fs.mkdir(path.join(cache, "0.8.1"));
+    expect((await detect()).native).toEqual({});
+    expect(commandRunner).not.toHaveBeenCalled();
+  });
+
+  it("checks Hermes by command and unsupported hosts by PATH in stable order", async () => {
+    const env = { PATH: path.delimiter + homeDir, PATHEXT: ".CMD" };
+    const agy = process.platform === "win32" ? "agy.CMD" : "agy";
+    for (const name of ["gemini", agy]) await fs.writeFile(path.join(homeDir, name), "");
+    expect(findOnPath("agy", env)).toBe(path.join(homeDir, agy));
+    const results = await detectHosts({ homeDir, commandRunner, env });
+    expect(results.map(d => d.host)).toEqual(["claude", "codex", "hermes", "gemini", "antigravity"]);
+    expect(results.map(d => d.detected)).toEqual([false, false, true, true, true]);
+    expect(commandRunner.mock.calls[0].slice(0, 2)).toEqual(["hermes", ["--version"]]);
+    expect(results[2].managed).toBe(true);
+    commandRunner.mockRejectedValueOnce(new Error("not found"));
+    expect(await detectHosts({ homeDir, commandRunner, env, hosts: ["hermes"] }))
+      .toMatchObject([{ detected: false, managed: false }]);
+  });
+});

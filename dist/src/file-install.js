@@ -302,22 +302,24 @@ async function fileContains(filePath, value) {
     return content.includes(value) || Boolean(legacy && content.includes(legacy[0]));
 }
 // Claude Code records plugins in installed_plugins.json; a breadcrumbs entry with a present install path counts.
-async function claudePluginInstalled(homeDir) {
+export async function claudePluginInstalled(homeDir) {
     const file = path.join(homeDir, ".claude", "plugins", "installed_plugins.json");
     const registry = jsonObject(file, await snapshot(file) ?? "");
     const plugins = registry.plugins;
     if (!plugins || typeof plugins !== "object" || Array.isArray(plugins))
-        return false;
+        return { installed: false };
     for (const [key, entries] of Object.entries(plugins)) {
         if (!key.startsWith("breadcrumbs@") || !Array.isArray(entries))
             continue;
         for (const entry of entries) {
-            const installPath = entry?.installPath;
-            if (typeof installPath === "string" && (await pathExists(installPath)))
-                return true;
+            if (!entry || (entry.scope !== undefined && entry.scope !== "user"))
+                continue;
+            if (typeof entry.installPath === "string" && await pathExists(entry.installPath)) {
+                return { installed: true, ...(typeof entry.version === "string" && { version: entry.version }) };
+            }
         }
     }
-    return false;
+    return { installed: false };
 }
 export async function fileProviderStatus(agent, homeDir, options, projectProgress) {
     const { bootstrap, mcpConfig, skill, legacySkill } = providerFiles(agent, homeDir, options);
@@ -325,12 +327,14 @@ export async function fileProviderStatus(agent, homeDir, options, projectProgres
     const projectInitialized = await pathExists(projectProgress);
     const bootstrapInstalled = !projectScope && await fileContains(bootstrap, BOOTSTRAP_START);
     if (agent === "claude" || projectScope) {
+        const plugin = projectScope ? undefined : await claudePluginInstalled(homeDir);
         const { mcpServers } = jsonObject(mcpConfig, await snapshot(mcpConfig) ?? "");
         return {
             agent, projectInitialized, bootstrapInstalled,
             mcpConfigured: Boolean(mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers) &&
                 (MCP_SERVER_NAME in mcpServers || LEGACY_MCP_SERVER_NAME in mcpServers)),
-            pluginInstalled: !projectScope && await claudePluginInstalled(homeDir),
+            pluginInstalled: plugin?.installed ?? false,
+            ...(plugin?.version && { pluginVersion: plugin.version }),
             files: { ...(!projectScope && { bootstrap }), mcpConfig, projectProgress }
         };
     }
