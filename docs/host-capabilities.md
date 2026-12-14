@@ -31,3 +31,25 @@ No downgrade or data recovery was verified. The scratch directories were deleted
 Claude printed `√ Plugin "breadcrumbs" updated from 0.8.1 to 0.9.0 for scope user. Restart to apply changes.` Codex printed “Upgraded marketplace `breadcrumbs` to the latest configured revision.” followed by the installed marketplace root.
 
 The command wrapper prevented interactive startup, so both hosts were launched directly in a terminal. Claude reached “Select login method:” after theme selection. Codex reached “Choose how you want to use Codex.” with “1. Sign in with ChatGPT”. Both sessions stopped before sign-in. No trust was granted, so whether either host asks again after an update remains unknown.
+
+## Hermes registration and replacement
+
+Windows, 2026-12-14. The disposable Hermes executable reported `Hermes Agent vunknown (2026.9.24)` with Python 3.14.9. Package metadata said `0.0.0`, so this run establishes no minimum Hermes version. SHA-256 prefixes for the tested CLI files were `c67de19431b9d7ee` for `mcp_config.py` and `1ae57ae896fc5d27` for `skills_config.py`.
+
+Scenario 9 used a fresh `HERMES_HOME` outside system temp. We extracted the local `npm pack` archive for Breadcrumbs 0.9.0 into `<scratch>\dir with spaces\package`. The command below exercises the proposed argument shape using the packed CLI. The launcher itself was not tested.
+
+```text
+hermes mcp add breadcrumbs --command node --env PROJECT_PROGRESS_ROOTS=<scratch> --args "<scratch>\dir with spaces\package\dist\src\cli.js" mcp
+```
+
+| Action | Result |
+| --- | --- |
+| Add and test after setup | Confirming tool enablement saved 6/6 tools. `hermes mcp test breadcrumbs` connected and discovered six tools (exit 0). |
+| Inspect with `hermes mcp list` | The row showed `breadcrumbs`, transport `node C:\Users\Andri\orca\...`, tools `all` and status `enabled` or `disabled`. The truncated path and missing final argument prevent verifying ownership from this output alone. |
+| Repeat add | One `y` answered the overwrite prompt, then Hermes cancelled at tool enablement and exited 0. Two affirmative answers saved 6/6 tools. The existing installer supplies one answer for a fresh add. |
+| Remove and add | Confirming `hermes mcp remove breadcrumbs` removed the entry and reported OAuth token cleanup. A fresh add with one confirmation passed the six-tool test. |
+| Replace skill | After installing v0.9.0, `hermes skills install https://raw.githubusercontent.com/AndriiLavrekha/breadcrumbs/v0.8.1/skills/breadcrumbs/SKILL.md --name breadcrumbs --yes` exited 0 with an already-installed warning and suggested `--force` (untested). Confirming `hermes skills uninstall breadcrumbs` and repeating the install succeeded. `hermes skills list --source hub` showed the skill enabled. |
+
+The installed launcher initially reported no dependency environment on `--version`. The first add prepared a runtime and discovered six tools, then cancelled without input. The test found no server. After approval review blocked a launcher retry, the remaining checks used the disposable virtual environment directly with home and AppData paths redirected to scratch.
+
+During further runtime setup the first confirmed add timed out after 40 seconds. The same `y` answered “Save config anyway?” and saved a disabled server (exit 0). A worker reported an I/O error and the first test timed out (exit 1). Hermes also warned about out-of-sync dependencies. The successful checks above followed setup. Exit status alone cannot confirm registration. The disposable files were removed.

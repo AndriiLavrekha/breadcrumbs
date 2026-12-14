@@ -63,14 +63,14 @@
 **Interfaces:**
 - Produces: whether `hermes mcp list` shows command and args (this decides the phase 3 ownership check), and which replacement sequence works.
 
-- [ ] **Step 1: Prepare the package.** Run `npm pack` and extract it into `<scratch>/dir with spaces/package`. Point `HERMES_HOME` at a fresh scratch directory (the TESTING.md Scenario 9 recipe).
-- [ ] **Step 2: Register in launcher shape.** Run `hermes mcp add breadcrumbs --command node --env PROJECT_PROGRESS_ROOTS=<scratch> --args "<scratch>/dir with spaces/package/dist/src/cli.js" mcp`. Then run `hermes mcp test breadcrumbs`. Expected: the test passes, listing six tools.
-- [ ] **Step 3: Record the visible fields.** Record what `hermes mcp list` prints for the entry: name, enabled, and whether command and args are visible.
-- [ ] **Step 4: Try both replacement orders and record which works.**
+- [x] **Step 1: Prepare the package.** Run `npm pack` and extract it into `<scratch>/dir with spaces/package`. Point `HERMES_HOME` at a fresh scratch directory (the TESTING.md Scenario 9 recipe).
+- [x] **Step 2: Register in launcher shape.** Run `hermes mcp add breadcrumbs --command node --env PROJECT_PROGRESS_ROOTS=<scratch> --args "<scratch>/dir with spaces/package/dist/src/cli.js" mcp`. Then run `hermes mcp test breadcrumbs`. Expected: the test passes, listing six tools.
+- [x] **Step 3: Record the visible fields.** Record what `hermes mcp list` prints for the entry: name, enabled, and whether command and args are visible.
+- [x] **Step 4: Try both replacement orders and record which works.**
   - (a) Run `hermes mcp add` again over the existing name.
   - (b) Run `hermes mcp remove breadcrumbs`, then `add`.
-- [ ] **Step 5: Reinstall the skill at a different tag.** Run `hermes skills install <tagged skill url for v0.8.1> --name breadcrumbs --yes` over the existing skill, then record the result. Repeat with uninstall followed by install.
-- [ ] **Step 6: Commit** the Hermes rows in `docs/host-capabilities.md` — `docs: record Hermes registration and replacement behavior`
+- [x] **Step 5: Reinstall the skill at a different tag.** Run `hermes skills install <tagged skill url for v0.8.1> --name breadcrumbs --yes` over the existing skill, then record the result. Repeat with uninstall followed by install.
+- [x] **Step 6: Commit** the Hermes rows in `docs/host-capabilities.md` — `docs: record Hermes registration and replacement behavior`
 
 ---
 
