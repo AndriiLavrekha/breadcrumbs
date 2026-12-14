@@ -8,6 +8,10 @@ const manual = readFileSync("MANUAL_TESTING.md", "utf8");
 const providerRows = manual.split(/\r?\n/).filter((line) => line.startsWith("| "));
 
 describe("release documentation", () => {
+  it("shows the stable bootstrap command for first install", () => {
+    expect(readme.split(/\r?\n/)).toContain("npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install");
+  });
+
   it("pins README and testing install commands to the packaged version", () => {
     const { version } = JSON.parse(readFileSync("package.json", "utf8"));
     const url = `https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v${version}/andriilavrekha-breadcrumbs-${version}.tgz`;

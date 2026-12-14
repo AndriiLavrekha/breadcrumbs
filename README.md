@@ -45,6 +45,16 @@ new session ◄── SessionStart hook injects the snapshot, no lookup needed �
 
 ## Choose Your Path
 
+**First install from v0.10.0 stable onward.** Until that release publishes `breadcrumbs.tgz`, use the [versioned CLI commands](#versioned-cli-install) below.
+
+```sh
+npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
+```
+
+In a terminal, choose hosts from the installer menu. Without a terminal, `install` defaults to Claude Code. Use `--all` for all detected supported hosts or `-g codex` for Codex alone. If Claude Code or Codex already has the native plugin, the installer records it and skips managed files, even for `install -g claude`.
+
+Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCRUMBS_HOME` or defaults to `~/.breadcrumbs`. It never edits shell profiles or runs `setx`. Managed user MCP servers run the local launcher with Node. Project-local MCP entries still use `npx`.
+
 | I use... | Install this way |
 | --- | --- |
 | **Claude Code** | [Claude Code plugin](#install-as-a-claude-code-plugin-recommended) — zero-config, one marketplace add |
@@ -167,9 +177,9 @@ npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/
 | **Doctor** | Checks Hermes CLI, skill, MCP presence, and `hermes mcp test breadcrumbs` |
 | **Uninstall** | Removes only the managed skill and MCP server |
 
-CLI-managed servers run the exact package attached to the matching GitHub release. The generated server environment sets `npm_config_allow_remote=root` for this invocation so npm 12 can fetch the named archive. No global npm setting is changed. Rerun the installer to migrate a managed Claude or Codex configuration from the earlier GitHub branch reference. The installer preserves unrelated entries and stops if you edited a managed block. For Hermes, uninstall the previous managed integration first.
+In v0.9.0, CLI-managed servers run the exact package attached to the matching GitHub release. The generated server environment sets `npm_config_allow_remote=root` for this invocation so npm 12 can fetch the named archive. No global npm setting is changed. Starting with v0.10.0, rerun the installer to migrate an unmodified v0.9.0 Claude or Codex registration to the local launcher. The installer preserves unrelated entries and stops if you edited a managed block. For Hermes, uninstall the previous managed integration first.
 
-Named collisions stop the install before any changes are made. If Hermes already has a `breadcrumbs` skill or `breadcrumbs` MCP server, remove or rename the existing entry first and rerun the installer.
+**Hermes profile changes.** Named collisions stop the install before any changes are made. The v0.10.0 installer can still set up its shared launcher and other selected hosts. If Hermes already has a `breadcrumbs` skill or `breadcrumbs` MCP server, remove or rename the existing entry first and rerun the installer.
 
 After install or update, restart Hermes so it reloads the managed skill and MCP registry. Because lifecycle hooks are deferred for Hermes, drive things manually for now:
 
@@ -230,11 +240,12 @@ breadcrumbs help
 
 Do not use `--force` to overwrite another package's commands. npm package removal leaves your project files, provider configuration, and saved opt-out state intact; it is different from running the application's `uninstall` command. Package-name changes do not update existing npm installations automatically. Use `@andriilavrekha/breadcrumbs`; do not run `npm install breadcrumbs` or bare `npx breadcrumbs`.
 
+<a id="versioned-cli-install"></a>
 <details>
 <summary><strong>Agent Instructions — manual / CLI install path</strong></summary>
 <br>
 
-Install the global bootstrap for your agent (`claude` is the default; swap `-g codex` where shown). This installs global instructions telling the agent to check for `project-progress/Progress.md` at kickoff — it does **not** initialize every project automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
+With the pinned v0.9.0 CLI, install the global bootstrap for your agent (`claude` is the default; swap `-g codex` where shown). This installs global instructions telling the agent to check for `project-progress/Progress.md` at kickoff — it does **not** initialize every project automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
 
 | Task | Command |
 | --- | --- |
