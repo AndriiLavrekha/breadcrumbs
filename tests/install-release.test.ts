@@ -178,6 +178,7 @@ describe("standalone launcher", () => {
     function checkFailure() {
       const result = run("help");
       expect(result).toMatchObject({ status: 1, stdout: "", stderr: expect.stringMatching(/^Breadcrumbs launcher: /) });
+      expect(result.stderr).toContain("npx @andriilavrekha/breadcrumbs install");
       expect(result.stderr).toContain("npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install");
     }
     await fs.unlink(paths.state);

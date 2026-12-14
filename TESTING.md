@@ -6,6 +6,14 @@ For the per-release checklist across Claude Code, Codex, Antigravity and Hermes,
 
 ## Preflight
 
+After the first public npm release, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens, choose a host, and check that `breadcrumbs status` reports the published version after following the PATH instructions.
+
+```sh
+npx @andriilavrekha/breadcrumbs install
+```
+
+The versioned GitHub commands below remain available independently of npm publication.
+
 ```bash
 # Claude Code
 npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.9.0/andriilavrekha-breadcrumbs-0.9.0.tgz breadcrumbs install --verify

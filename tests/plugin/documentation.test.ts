@@ -8,7 +8,13 @@ const manual = readFileSync("MANUAL_TESTING.md", "utf8");
 const providerRows = manual.split(/\r?\n/).filter((line) => line.startsWith("| "));
 
 describe("release documentation", () => {
-  it("shows the stable bootstrap command for first install", () => {
+  it("leads with the scoped npm command and keeps the GitHub fallback", () => {
+    const command = "npx @andriilavrekha/breadcrumbs install";
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+    expect(pkg.name).toBe("@andriilavrekha/breadcrumbs");
+    expect(pkg.bin.breadcrumbs).toBe("dist/src/cli.js");
+    expect(readme.split(/\r?\n/)).toContain(command);
+    expect(readme.indexOf(command)).toBeLessThan(readme.indexOf("npx --yes --allow-remote=root"));
     expect(readme.split(/\r?\n/)).toContain("npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install");
   });
 

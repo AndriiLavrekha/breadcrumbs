@@ -45,7 +45,13 @@ new session ◄── SessionStart hook injects the snapshot, no lookup needed �
 
 ## Choose Your Path
 
-**First install from v0.10.0 stable onward.** Until that release publishes `breadcrumbs.tgz`, use the [versioned CLI commands](#versioned-cli-install) below.
+**Install from npm starting with v0.10.0.** Until the first public npm release, use the [versioned CLI commands](#versioned-cli-install).
+
+```sh
+npx @andriilavrekha/breadcrumbs install
+```
+
+If npm cannot fetch the scoped package, use the GitHub release archive once v0.10.0 is available.
 
 ```sh
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install

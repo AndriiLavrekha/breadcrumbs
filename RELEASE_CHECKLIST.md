@@ -4,6 +4,9 @@ Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is g
 
 ## Stable releases from v0.10.0
 
+- [ ] Verify the npm account owns the `@andriilavrekha` scope. After the stable GitHub checks pass, publish the identical tested archive with `npm publish ./andriilavrekha-breadcrumbs-X.Y.Z.tgz --access public --tag latest`. Complete owner authentication when prompted.
+- [ ] Confirm `npm view @andriilavrekha/breadcrumbs@latest version` matches the stable tag. Compare the public npm tarball against the GitHub SHA-256 digest. Verify `npx @andriilavrekha/breadcrumbs install` without registry credentials in a fresh directory and cache using disposable host profiles as described in TESTING.md.
+
 - [ ] Download both `andriilavrekha-breadcrumbs-X.Y.Z.tgz` and `breadcrumbs.tgz` from the release.
 - [ ] Verify both SHA-256 digests match each other and their entries in `SHA256SUMS`.
 - [ ] After CI passes, confirm `git ls-remote origin stable` reports the commit from `git rev-parse "vX.Y.Z^{commit}"`. Never move `stable` for release candidates.
