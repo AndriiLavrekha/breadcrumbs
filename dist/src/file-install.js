@@ -110,8 +110,8 @@ function editBlock(file, raw, agent, roots, launch, remove) {
     const [start, end] = roots === undefined ? [BOOTSTRAP_START, BOOTSTRAP_END] : [CODEX_MCP_START, CODEX_MCP_END];
     const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
     const block = (previous) => (roots ? codexMcpBlock(roots(previous), launch) : bootstrapBlock(agent, launch)).replace(/\n/g, eol);
-    if (LEGACY_MARKERS[start].some((marker) => raw.includes(marker)) ||
-        (start === CODEX_MCP_START && /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*["']?awesome-progress-tracker["']?\s*[.\]]/m.test(raw))) {
+    if (start === CODEX_MCP_START && (LEGACY_MARKERS[start].some((marker) => raw.includes(marker)) ||
+        /^\s*(?:\[\s*)?["']?mcp_servers["']?\s*\.\s*["']?awesome-progress-tracker["']?\s*[.\]=]/m.test(raw))) {
         legacyConflict(file);
     }
     const first = raw.indexOf(start);
@@ -252,15 +252,17 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
     const selectRoots = (previous) => options.scope === "project" ? roots : options.roots ?? previous ?? roots;
     return enqueueWrite(mcpConfig, async () => {
         const edits = [];
-        if (!options.mcpOnly && options.scope !== "project") {
+        if (options.scope !== "project") {
             const before = await snapshot(bootstrap);
-            if (!remove || before !== undefined) {
+            if (LEGACY_MARKERS[BOOTSTRAP_START].some((marker) => before?.includes(marker)))
+                legacyConflict(bootstrap);
+            if (agent === "codex" && await snapshot(legacySkill) !== undefined)
+                legacyConflict(legacySkill);
+            if (!options.mcpOnly && (!remove || before !== undefined)) {
                 const after = editBlock(bootstrap, before ?? "", agent, undefined, launch, remove);
                 edits.push({ file: bootstrap, before, after });
             }
-            if (agent === "codex") {
-                if (await snapshot(legacySkill) !== undefined)
-                    legacyConflict(legacySkill);
+            if (agent === "codex" && !options.mcpOnly) {
                 const current = await snapshot(skill);
                 const skillPath = path.join("skills", "breadcrumbs", "SKILL.md");
                 const installed = await readUtf8(path.join(options.skillSource ?? PACKAGE_ROOT, skillPath));

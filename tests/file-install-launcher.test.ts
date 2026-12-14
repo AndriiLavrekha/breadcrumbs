@@ -124,6 +124,8 @@ describe("managed launcher", () => {
     [".codex/config.toml", "# awesome-progress-tracker:mcp:start\ncustom\n# awesome-progress-tracker:mcp:end"],
     [".codex/config.toml", "[mcp_servers.awesome-progress-tracker]\ncommand = \"old-command\""],
     [".codex/config.toml", "[ 'mcp_servers' . 'awesome-progress-tracker' . env ]\nCUSTOM = 'yes'"],
+    [".codex/config.toml", 'mcp_servers.awesome-progress-tracker.command = "old-command"'],
+    [".codex/config.toml", '"mcp_servers" . "awesome-progress-tracker" . command = "old-command"'],
     [".codex/skills/awesome-progress-tracker/SKILL.md", "name: project-progress\ncustom"]
   ])("leaves an isolated legacy component in %s for manual migration", async (name, content) => {
     const file = path.join(homeDir, name);
@@ -131,10 +133,20 @@ describe("managed launcher", () => {
     const options = { homeDir, agent, launcher };
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, content);
+    await expect(installAgent({ ...options, mcpOnly: true })).rejects.toThrow(/modified.*awesome-progress-tracker.*manual/i);
     for (const change of [installAgent, uninstallAgent]) {
       await expect(change(options)).rejects.toThrow(/modified.*awesome-progress-tracker.*manual/i);
       expect(await fs.readFile(file, "utf8")).toBe(content);
     }
+  });
+
+  it("ignores legacy user files during a project install", async () => {
+    const profile = path.join(homeDir, ".codex");
+    await fs.mkdir(profile);
+    await fs.writeFile(path.join(profile, "AGENTS.md"), "<!-- awesome-progress-tracker:start -->");
+    await installAgent({ agent: "codex", homeDir, cwd: homeDir, scope: "project", mcpOnly: true });
+    expect(await fs.readdir(profile)).toEqual(["AGENTS.md"]);
+    expect(await fs.readFile(path.join(homeDir, ".mcp.json"), "utf8")).toContain("npx");
   });
 
   it("keeps project scope independent of the installation home", async () => {
