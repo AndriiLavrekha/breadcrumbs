@@ -45,20 +45,32 @@ describe("release documentation", () => {
       return line!.split("|").slice(2, -1).map((cell) => cell.trim());
     };
     expect(row("MCP server (" + toolDefinitions.length + " tools)")).toEqual([
-      "plugin `.mcp.json`", "plugin `" + codex.mcpServers.slice(2) + "`", "`mcp_config.json`", "managed by `install -g hermes`"
+      "plugin `.mcp.json`", "plugin `" + codex.mcpServers.slice(2) + "`", "`mcp_config.json`", "`~/.grok/config.toml`", "managed by `install -g hermes`"
     ]);
-    expect(row("Skill `breadcrumbs`")).toEqual(["plugin", "plugin", "`SKILL.md` copied in", "managed by `install -g hermes`"]);
+    expect(row("Skill `breadcrumbs`")).toEqual(["plugin", "plugin", "managed by `install -g agy`", "managed by `install -g grok`", "managed by `install -g hermes`"]);
     const hooks = ["hooks/hooks.json", codex.hooks].map((file) => JSON.parse(readFileSync(file, "utf8")).hooks);
     for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse"]) {
       const label = event === "UserPromptSubmit" ? "SessionStart" : event;
       const supported = hooks.map((manifest, i) => manifest[event]?.length ? (i ? "yes, after trust" : "yes") : "no");
-      expect(row("`" + label + "`")).toEqual([...supported, "no", "no"]);
+      expect(row("`" + label + "`")).toEqual([...supported, "no", "no", "no"]);
     }
     const stop = hooks.map((manifest) => {
       const command = manifest.Stop[0].hooks[0].command;
       return command.includes("stop-soft") ? "advisory only (`stop-soft`)" : "blocks once, then advisory";
     });
-    expect(row("`Stop`")).toEqual([...stop, "no", "no"]);
+    expect(row("`Stop`")).toEqual([...stop, "no", "no", "no"]);
+  });
+
+  it("documents the five install targets and verifies scoped npx examples", () => {
+    for (const agent of ["claude", "codex", "agy", "grok", "hermes"]) {
+      expect(readme).toContain(`npx @andriilavrekha/breadcrumbs install -g ${agent} --verify`);
+    }
+    for (const file of ["README.md", "TESTING.md", "MANUAL_TESTING.md"]) {
+      const guide = readFileSync(file, "utf8");
+      for (const [, args] of guide.matchAll(/^npx @andriilavrekha\/breadcrumbs(?:@latest)? (.+)$/gm)) {
+        expect(() => parseArgs(args.trim().split(/\s+/)), file + " " + args).not.toThrow();
+      }
+    }
   });
 
   it("accepts the CLI examples in README.md and the testing guides", () => {

@@ -1,22 +1,22 @@
 <div align="center">
 
-  <h1>Breadcrumbs — Project Memory for Codex and Claude Code</h1>
+  <h1>Breadcrumbs — Project Memory for Coding Agents</h1>
 
-### Resumable memory for Codex, Claude Code, and any MCP-compatible agent.
+### Claude Code · Codex · Gemini (agy) · Grok Build · Hermes
 
-Breadcrumbs is an open-source plugin by [Andrii Lavrekha (@AndriiLavrekha)](https://github.com/AndriiLavrekha) that helps Codex and Claude Code resume work across sessions using project-local Markdown.
+Breadcrumbs is an open-source plugin by [Andrii Lavrekha (@AndriiLavrekha)](https://github.com/AndriiLavrekha) that helps coding agents resume work across sessions using project-local Markdown.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
-[![Node](https://img.shields.io/badge/node-%3E%3D18-339933?style=flat-square&logo=node.js&logoColor=white)](#choose-your-path)
+[![Node](https://img.shields.io/badge/node-tested%20on%2022%20and%2024-339933?style=flat-square&logo=node.js&logoColor=white)](#choose-your-path)
 [![TypeScript](https://img.shields.io/badge/-typescript-3178C6?style=flat-square&logo=typescript&logoColor=white)](#mcp-server)
 [![Plugins](https://img.shields.io/badge/plugins-Claude%20Code%20%C2%B7%20Codex-8A2BE2?style=flat-square)](#choose-your-path)
-[![Version](https://img.shields.io/badge/version-0.10.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.10.0)
+[![Version](https://img.shields.io/badge/version-0.11.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.11.0)
 
 [Why](#why) · [Features](#features) · [Quick Start](#choose-your-path) · [MCP Tools](#mcp-server) · [Troubleshooting](#troubleshooting-codex)
 
 </div>
 
-> **[v0.10.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.10.0) is the latest stable release.** Install with `npx @andriilavrekha/breadcrumbs install` or use the attached package. The unscoped npm name `breadcrumbs` belongs to a different project.
+> **[v0.11.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.11.0) is the latest stable release.** Install with `npx @andriilavrekha/breadcrumbs install` or use the attached package. The unscoped npm name `breadcrumbs` belongs to a different project.
 
 ---
 
@@ -51,13 +51,37 @@ new session ◄── SessionStart hook injects the snapshot, no lookup needed �
 npx @andriilavrekha/breadcrumbs install
 ```
 
-If npm cannot fetch the scoped package, use the GitHub release archive or the [versioned CLI commands](#versioned-cli-install).
+In a terminal, Breadcrumbs checks the agents it detects. Your selections may differ from this example.
+
+```text
+> [x] Claude Code     Install bootstrap and MCP
+  [x] Codex           Install bootstrap and MCP
+  [ ] Gemini (agy)    Install skill and MCP
+  [ ] Grok Build      Install bootstrap and MCP
+  [ ] Hermes          Install skill and MCP
+```
+
+Use ↑ and ↓ to move, Space to toggle an agent and Enter to install the checked agents. Esc, `q` or Ctrl+C cancels without writing files. Disabled rows show why they were skipped. Without a terminal, bare `install` defaults to Claude Code. Use `--all` for detected supported hosts.
+
+**Install one agent** by choosing one of these commands. The `--verify` flag runs the host's checks after installation.
+
+```sh
+npx @andriilavrekha/breadcrumbs install -g claude --verify
+npx @andriilavrekha/breadcrumbs install -g codex --verify
+npx @andriilavrekha/breadcrumbs install -g agy --verify
+npx @andriilavrekha/breadcrumbs install -g grok --verify
+npx @andriilavrekha/breadcrumbs install -g hermes --verify
+```
+
+Restart each selected agent. If Claude Code or Codex already has the native plugin, the installer records it and skips managed files, even for `install -g claude`.
+
+**Already on v0.10.0?** Run `npx @andriilavrekha/breadcrumbs@latest install` for the new picker. Reinstalling keeps the active local runtime. If `breadcrumbs status` reports 0.10.0, use the newer installer to manage the new hosts, for example `npx @andriilavrekha/breadcrumbs@latest doctor -g grok`. Automatic runtime updates and rollback are still planned.
+
+If npm cannot fetch the scoped package, use the [versioned commands](#versioned-cli-install) or the stable GitHub archive.
 
 ```sh
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
 ```
-
-In a terminal, detected agents start checked. Use ↑ and ↓ to move, Space to toggle an agent, and Enter to install the checked agents. Press Esc or `q` to cancel. Without a terminal, `install` defaults to Claude Code. Use `--all` for all detected supported hosts or `-g codex` for Codex alone. If Claude Code or Codex already has the native plugin, the installer records it and skips managed files, even for `install -g claude`.
 
 Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCRUMBS_HOME` or defaults to `~/.breadcrumbs`. It never edits shell profiles or runs `setx`. Managed user MCP servers run the local launcher with Node. Project-local MCP entries still use `npx`.
 
@@ -71,18 +95,13 @@ Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCR
 | **Gemini CLI / Copilot / Cursor** | Drop `skills/breadcrumbs/SKILL.md` into `~/.agents/skills` or a repo's `.agents/skills` |
 | **MCP client or CLI only** | [Manual install](#initialize-a-project) and, if needed, [MCP Server](#mcp-server) |
 
-> Requires Node.js >= 18. Hooks and MCP server run entirely on Node — no Python needed.
+> The release workflow tests Node.js 22 in CI and Node.js 24 locally. Hooks and MCP server run entirely on Node — no Python needed.
 
-After installing a plugin, start a new agent session. Run `breadcrumbs doctor -g codex` (or `--json` for scripting) to check setup.
+Run `breadcrumbs doctor -g codex --json` for a scriptable check, substituting your agent selector.
 
 ## Gemini (agy) and Grok Build
 
-The development installer supports five hosts in this order: Claude Code, Codex, Gemini (agy), Grok Build and Hermes. The published v0.10.0 CLI predates the two new targets. From a built checkout, run:
-
-```sh
-node dist/src/cli.js install -g agy --verify
-node dist/src/cli.js install -g grok --verify
-```
+Both new targets support user-scope installation. Select `-g agy` for Antigravity CLI or `-g grok` for Grok Build.
 
 Both integrations use the local launcher and a user-level skill. Use `install-mcp` to install just the server. Use the same `-g` value with `status`, `doctor` and `uninstall`. If v0.10.0 is still the active runtime, use the newer installer for these commands. The old CLI knows only its original three hosts.
 
@@ -191,7 +210,7 @@ hermes --version
 Wire the integration:
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install -g hermes
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install -g hermes
 ```
 
 | Piece | What it does |
@@ -203,7 +222,7 @@ npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/
 
 In v0.9.0, CLI-managed servers run the exact package attached to the matching GitHub release. The generated server environment sets `npm_config_allow_remote=root` for this invocation so npm 12 can fetch the named archive. No global npm setting is changed. Starting with v0.10.0, rerun the installer to migrate an unmodified v0.9.0 Claude or Codex registration to the local launcher. The installer preserves unrelated entries and stops if you edited a managed block. For Hermes, uninstall the previous managed integration first.
 
-**Hermes profile changes.** Named collisions stop the install before any changes are made. The v0.10.0 installer can still set up its shared launcher and other selected hosts. If Hermes already has a `breadcrumbs` skill or `breadcrumbs` MCP server, remove or rename the existing entry first and rerun the installer.
+**Hermes profile changes.** Named collisions stop the install before any changes are made. The installer can still set up its shared launcher and other selected hosts. If Hermes already has a `breadcrumbs` skill or `breadcrumbs` MCP server, remove or rename the existing entry first and rerun the installer.
 
 After install or update, restart Hermes so it reloads the managed skill and MCP registry. Because lifecycle hooks are deferred for Hermes, drive things manually for now:
 
@@ -215,10 +234,10 @@ After install or update, restart Hermes so it reloads the managed skill and MCP 
 
 ```bash
 # from GitHub
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs init /path/to/repo --project "My Project"
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs init /path/to/repo --project "My Project"
 
 # or installed globally
-npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz
+npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz
 breadcrumbs init /path/to/repo --project "My Project"
 ```
 
@@ -258,7 +277,7 @@ If it is `awesome-progress-tracker`, remove only that npm package before install
 
 ```bash
 npm uninstall -g awesome-progress-tracker
-npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz
+npm install -g --allow-remote=root https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz
 breadcrumbs help
 ```
 
@@ -269,11 +288,11 @@ Do not use `--force` to overwrite another package's commands. npm package remova
 <summary><strong>Agent Instructions — manual / CLI install path</strong></summary>
 <br>
 
-With the pinned v0.10.0 CLI, select your host in the installer or pass `-g claude` or `-g codex`. This installs global instructions telling the agent to check for `project-progress/Progress.md` at kickoff — it does **not** initialize every project automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
+For a managed Claude Code or Codex install, pass `-g claude` or `-g codex`. The installer adds global instructions to check for `project-progress/Progress.md` at kickoff without initializing projects automatically. It also configures the agent's MCP client (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex).
 
 | Task | Command |
 | --- | --- |
-| Install | `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install [-g codex]` |
+| Install | `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install [-g codex]` |
 | Install + verify | `... install [-g codex] --verify` |
 | Install MCP config only | `... install-mcp [-g codex]` |
 | Install MCP config, project-local | `... install-mcp --local --roots "."` (writes `.mcp.json`) |
@@ -285,7 +304,7 @@ With the pinned v0.10.0 CLI, select your host in the installer or pass `-g claud
 | Reset state | `... state reset /path/to/repo` |
 | Uninstall | `... uninstall [-g codex \| --local]` |
 
-Replace `...` with `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs`.
+Replace `...` with `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs`.
 
 Manual instruction files are also available:
 
@@ -307,7 +326,7 @@ breadcrumbs compact            # preview what moves
 breadcrumbs compact --write    # apply
 ```
 
-The directory argument is optional and defaults to the current directory. For plugin installs without the binary on PATH, use the exact `node "…/cli.js" compact "…"` command the hook message prints, or `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs compact`.
+The directory argument is optional and defaults to the current directory. For plugin installs without the binary on PATH, use the exact `node "…/cli.js" compact "…"` command the hook message prints, or `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs compact`.
 
 It moves:
 
@@ -320,14 +339,14 @@ It also repairs garbled characters in all five progress files and refuses files 
 ## MCP Server
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs mcp
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs mcp
 ```
 
 Configure discovery with a semicolon-separated `PROJECT_PROGRESS_ROOTS`:
 
 ```powershell
 $env:PROJECT_PROGRESS_ROOTS = "C:/Users/you/Documents;C:/Users/you/Projects"
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs mcp
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs mcp
 ```
 
 For local development in this repo:

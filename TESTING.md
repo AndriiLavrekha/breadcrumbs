@@ -1,16 +1,14 @@
 # Breadcrumbs Test Plan
 
-Validate a real install with Claude Code and Codex. Use temporary projects first, then repeat the important scenarios on one real project.
+Use a separate shell with disposable profiles for each host. Follow the [manual testing guide](MANUAL_TESTING.md) to isolate the host configurations, runtime and index. Never test a release in your everyday agent profile.
 
-For the per-release checklist across Claude Code, Codex, Antigravity and Hermes, see [`MANUAL_TESTING.md`](MANUAL_TESTING.md).
+## Five-host picker
 
-## Five-host picker in the development build
-
-In disposable homes, run `node dist/src/cli.js install` and check for Claude Code, Codex, Gemini (agy), Grok Build and Hermes in that order. The `gemini` executable alone must not select `agy`. Select the two new agents, restart both and check `agy mcp list`, `grok mcp list` and `grok mcp list-tools breadcrumbs`. Confirm six tools and verify the skill in each host. Run `node dist/src/cli.js uninstall -g agy` and repeat for `-g grok`. Check that unrelated servers and user instructions remain.
+In disposable homes, run `npx @andriilavrekha/breadcrumbs@latest install` after publication or use the packed candidate before publication. Confirm that the picker lists Claude Code, Codex, Gemini (agy), Grok Build and Hermes in that order. The `gemini` executable alone must not select `agy`. Select the two new agents, restart both and check `agy mcp list`, `grok mcp list` and `grok mcp list-tools breadcrumbs`. Confirm six tools and verify the skill in each host. Run `npx @andriilavrekha/breadcrumbs@latest uninstall -g agy` and repeat for `-g grok`. Check that unrelated servers and user instructions remain.
 
 ## Preflight
 
-For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens with detected agents checked. Move with the arrow keys and press Space to toggle a checkbox. Confirm that unavailable rows are skipped. Press Esc and check that nothing was installed. Run the command again, select an agent, press Enter, and check that `breadcrumbs status` reports the published version after following the PATH instructions.
+For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens with detected agents checked. Move with the arrow keys and press Space to toggle a checkbox. Confirm that unavailable rows are skipped. Press Esc and check that nothing was installed. Run the command again, select an agent, press Enter, and check that `breadcrumbs status` reports the published version in a fresh home after following the PATH instructions.
 
 ```sh
 npx @andriilavrekha/breadcrumbs install
@@ -20,17 +18,17 @@ The versioned GitHub commands below remain available independently of npm public
 
 ```bash
 # Claude Code
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install -g claude --verify
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs doctor
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install -g claude --verify
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs doctor
 
 # Codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install -g codex --verify
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs doctor -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install -g codex --verify
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs doctor -g codex
 ```
 
 For native Codex plugin testing, also check `codex plugin list`, then start a new Codex session and review the bundled `breadcrumbs` hooks in `/hooks` if marked untrusted.
 
-Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config installed, index directory available, Codex skill installed (Codex only). Fix any failure before testing project behavior.
+Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config installed, index directory available, Codex skill installed for the managed Codex case. Fix any failure before testing project behavior.
 
 ## Scenario 1: Brand New Empty Project
 
@@ -44,12 +42,12 @@ Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config instal
 ## Scenario 1A: Opted-Out Project Stays Quiet
 
 1. Pick/create a project without `project-progress/`.
-2. `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs state set /path/to/repo --state opted-out`
+2. `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs state set /path/to/repo --state opted-out`
 3. New Codex session in that repo, ask a normal multi-step request.
 
 **Expected:** `SessionStart` injects no initialization guidance; agent doesn't re-ask unless you invoke the skill or reset state; `project-progress/` stays absent.
 
-Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs state reset /path/to/repo`
+Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs state reset /path/to/repo`
 
 ## Scenario 2: Existing Project Without Progress Tracker
 
@@ -72,7 +70,7 @@ Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekh
 ## Scenario 4: MCP Project Index
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs install-mcp --roots "C:/path/to/projects"
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install-mcp --roots "C:/path/to/projects"
 ```
 
 Ask the agent: `Use the Breadcrumbs MCP tools to refresh projects, then list active and blocked projects.`
@@ -101,7 +99,7 @@ After `npm run build`, run the adapter directly with JSON input:
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-uninitialized","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 
 # Opted-out repo — expect no stdout
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-optout","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 ```
 
@@ -122,25 +120,26 @@ Ask the agent to do a small task.
 
 ```bash
 # Claude Code
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs uninstall
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs status
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs uninstall
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs status
 
 # Codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs uninstall -g codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.10.0/andriilavrekha-breadcrumbs-0.10.0.tgz breadcrumbs status -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs uninstall -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs status -g codex
 ```
 
 **Expected:** managed bootstrap block and MCP config removed; Codex skill removed (Codex uninstall); project-local `project-progress/` folders untouched.
 
 ## Scenario 9: Hermes Disposable Profile Verification
 
-Use a temporary `HERMES_HOME` so the test never touches your real Hermes profile.
+Use a fresh shell and isolated homes as in MANUAL_TESTING.md. These standalone development examples build a local archive. During a release, skip the pack line and supply the absolute path to the frozen archive instead. Do not repair a shared Hermes installation during this test.
 
 ### POSIX (Bash/Zsh)
 
 ```bash
 PACKAGE_TGZ="$(npm pack --silent)"
 export HERMES_HOME="$(mktemp -d)"
+export BREADCRUMBS_HOME="$HERMES_HOME/runtime" AWESOME_PROGRESS_TRACKER_HOME="$HERMES_HOME/tracker"
 
 npx --yes --package="$PACKAGE_TGZ" breadcrumbs install -g hermes --roots "C:/path/to/projects"
 
@@ -167,6 +166,8 @@ $packageTgz = npm pack --silent
 $hermesHome = Join-Path ([System.IO.Path]::GetTempPath()) ("apt-hermes-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $hermesHome | Out-Null
 $env:HERMES_HOME = $hermesHome
+$env:BREADCRUMBS_HOME = Join-Path $hermesHome "runtime"
+$env:AWESOME_PROGRESS_TRACKER_HOME = Join-Path $hermesHome "tracker"
 
 npx --yes --package="$packageTgz" breadcrumbs install -g hermes --roots "C:/path/to/projects"
 hermes skills list --source hub
@@ -178,7 +179,7 @@ npx --yes --package="$packageTgz" breadcrumbs doctor -g hermes
 npx --yes --package="$packageTgz" breadcrumbs state set C:/path/to/disposable-repo --state opted-out
 npx --yes --package="$packageTgz" breadcrumbs uninstall -g hermes
 
-Remove-Item Env:HERMES_HOME
+Remove-Item Env:HERMES_HOME, Env:BREADCRUMBS_HOME, Env:AWESOME_PROGRESS_TRACKER_HOME
 Write-Host "Disposable Hermes profile remains at $hermesHome for inspection or manual cleanup."
 ```
 

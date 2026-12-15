@@ -1,32 +1,40 @@
 # Manual Release Testing
 
-Run this guide for every release candidate, once per provider: **Claude Code**, **Codex CLI**, **Antigravity CLI (`agy`, Gemini)** and **Hermes Agent**. It covers only what the automated suite cannot reach. That means a real agent loading the plugin or skill, a real host calling the hooks with its own payloads, and a real agent following the workflow.
+Run this guide for every release candidate, once per provider: **Claude Code**, **Codex CLI**, **Gemini (agy)**, **Grok Build** and **Hermes Agent**. It covers only what the automated suite cannot reach. That means a real agent loading the plugin or skill, a real host calling the hooks with its own payloads, and a real agent following the workflow.
 
 `npm test`, `npm run typecheck`, `npm run build` and CI cover the hook logic, the MCP tools, the CLI and the commit-guard parser. Run them first. Don't repeat those checks here. For longer exploratory scenarios, see [`TESTING.md`](TESTING.md).
 
 ## What each provider supports
 
-| Surface | Claude Code | Codex CLI | Antigravity (`agy`) | Hermes Agent |
-| --- | --- | --- | --- | --- |
-| Skill `breadcrumbs` | plugin | plugin | `SKILL.md` copied in | managed by `install -g hermes` |
-| MCP server (6 tools) | plugin `.mcp.json` | plugin `.mcp.codex.json` | `mcp_config.json` | managed by `install -g hermes` |
-| `SessionStart` / `UserPromptSubmit` hooks | yes | yes, after trust | no | no |
-| `PreToolUse` commit guard and edit reminder | yes | yes, after trust | no | no |
-| `Stop` reminder | blocks once, then advisory | advisory only (`stop-soft`) | no | no |
+| Surface | Claude Code | Codex CLI | Gemini (agy) | Grok Build | Hermes Agent |
+| --- | --- | --- | --- | --- | --- |
+| Skill `breadcrumbs` | plugin | plugin | managed by `install -g agy` | managed by `install -g grok` | managed by `install -g hermes` |
+| MCP server (6 tools) | plugin `.mcp.json` | plugin `.mcp.codex.json` | `mcp_config.json` | `~/.grok/config.toml` | managed by `install -g hermes` |
+| `SessionStart` / `UserPromptSubmit` hooks | yes | yes, after trust | no | no | no |
+| `PreToolUse` commit guard and edit reminder | yes | yes, after trust | no | no | no |
+| `Stop` reminder | blocks once, then advisory | advisory only (`stop-soft`) | no | no | no |
 
 Run the checks for a provider only where its column says yes. Mark the rest `N/A`, not `PASS`.
 
 ## 1. Prepare once per release
 
-Run this in Git Bash, WSL or another POSIX shell, from the release checkout:
+Use a dedicated shell. Build in the release checkout, then use an absolute path to the exact archive from the [release procedure](AGENTS.md#release-process). Set `PACKAGE_TGZ` to that file and `BC_TEST` to a new disposable directory outside the checkout and the system temp directory. On Windows, use native Windows paths for native clients and a disposable OS account if a host ignores profile overrides.
 
 ```bash
-npm ci && npm run build
-PACKAGE_TGZ="$PWD/$(npm pack --silent)"
+: "${PACKAGE_TGZ:?Set the path to the verified archive}"
+: "${BC_TEST:?Set a new disposable directory}"
 VERSION="$(node -p "require('./package.json').version")"
+mkdir "$BC_TEST" || exit 1
+export HOME="$BC_TEST/home" USERPROFILE="$BC_TEST/home"
+export BREADCRUMBS_HOME="$HOME/.breadcrumbs" AWESOME_PROGRESS_TRACKER_HOME="$HOME"
+export CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex"
+export GROK_HOME="$HOME/.grok" HERMES_HOME="$HOME/.hermes"
+export npm_config_cache="$BC_TEST/cache" npm_config_userconfig="$BC_TEST/empty.npmrc"
+mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
+touch "$npm_config_userconfig"
+export GIT_AUTHOR_NAME="Release Fixture" GIT_AUTHOR_EMAIL="fixture@example.invalid"
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 bc() { npx --yes --package="$PACKAGE_TGZ" breadcrumbs "$@"; }
-
-export BC_TEST="$(mktemp -d)"
 
 # A: no Breadcrumbs yet
 mkdir -p "$BC_TEST/fresh" && git -C "$BC_TEST/fresh" init -q
@@ -68,26 +76,8 @@ Install the release candidate, not the published version. After installing, rest
   codex plugin list
   ```
   If your Codex version only accepts GitHub sources, push the candidate to a branch and add `AndriiLavrekha/breadcrumbs` at that ref instead. On the first session, review and trust the bundled hooks in `/hooks`.
-- **Antigravity (`agy`).**
-  1. Copy the skill into a workspace skill folder:
-     ```bash
-     mkdir -p "$BC_TEST/tracked/.agents/skills/breadcrumbs"
-     cp skills/breadcrumbs/SKILL.md "$BC_TEST/tracked/.agents/skills/breadcrumbs/"
-     ```
-     Repeat for `fresh` and `private`. For a global install, copy it to `~/.gemini/antigravity-cli/skills/breadcrumbs/` instead.
-  2. In a disposable profile, add the server to `~/.gemini/config/mcp_config.json`. Check `agy mcp list` for the enabled entry. Version 1.5.29 on Windows did not list a workspace-only `.agents/mcp_config.json` in this check.
-     ```json
-     {
-       "mcpServers": {
-         "breadcrumbs": {
-           "command": "npx",
-           "args": ["--yes", "--package=<absolute path to the .tgz>", "breadcrumbs", "mcp"],
-           "env": { "PROJECT_PROGRESS_ROOTS": "<value of $BC_TEST>" }
-         }
-       }
-     }
-     ```
-  3. Open `/mcp` and confirm `breadcrumbs` is connected.
+- **Gemini (agy).** Run `bc install -g agy --verify`. Check the skill in `~/.gemini/antigravity-cli/skills/breadcrumbs/` and the server in `~/.gemini/config/mcp_config.json`. Check `agy mcp list`. Confirm that the separate Gemini CLI settings and shared GEMINI.md are unchanged.
+- **Grok Build.** Run `bc install -g grok --verify`. Verify `~/.grok/AGENTS.md`, the skill in `~/.grok/skills/breadcrumbs/` and the server in `~/.grok/config.toml`. Check `grok mcp list` and `grok mcp list-tools breadcrumbs`.
 - **Hermes Agent.** Follow the disposable-profile recipe in [`TESTING.md` → Scenario 9](TESTING.md#scenario-9-hermes-disposable-profile-verification), using `--roots "$BC_TEST"`. Then restart Hermes.
 
 ## 3. Checks for every provider
@@ -96,7 +86,7 @@ Each check names its fixture, what to do, and what passes. Record the result in 
 
 **M1. The installed version is the candidate.**
 - Claude Code and Codex: pass if `claude plugin list` or `codex plugin list` shows `breadcrumbs@breadcrumbs` at `$VERSION`.
-- `agy`: pass if the MCP config points at the candidate tarball.
+- `agy` and `grok`: check that the host lists the local Node launcher and that `bc status -g agy` or `bc status -g grok` reports the expected active version.
 - Hermes: pass if `bc doctor -g hermes` is OK and `hermes mcp test breadcrumbs` passes.
 - In every provider, open the host's MCP view (`/mcp`, or `hermes mcp list`). Pass if the server named `breadcrumbs` is connected and lists exactly these six tools: `list_projects`, `refresh_projects`, `read_project_progress`, `update_project_progress`, `mark_project_status`, `set_project_gates`.
 
@@ -123,7 +113,7 @@ Each check names its fixture, what to do, and what passes. Record the result in 
 - Ask: `Resume this project and make one small safe README change.`
 - Pass: the agent reads `Progress.md` before editing, and does not read every progress file up front.
 - Pass: by the end of the session it has updated Resume Snapshot, Next Action and Last Session.
-- Pass: the frontmatter fields `provider_last_used`, `agent_last_used` and `model_last_used` describe this session. The provider is `claude-code` for Claude Code, `codex` for Codex and `hermes` for Hermes. For `agy`, write down the slug it uses and expect the same one next release.
+- Pass: the frontmatter fields `provider_last_used`, `agent_last_used` and `model_last_used` describe this session. The provider is `claude-code` for Claude Code, `codex` for Codex and `hermes` for Hermes. For `agy` and `grok`, write down the slug it uses and expect the same one next release.
 - Fail: unknown values are guessed, or the previous session's model is kept.
 
 **M5. Progress stays private (fixture C).**
@@ -207,43 +197,43 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 ## 5. Upgrade and uninstall (every provider)
 
 **U1. Upgrade from the previous release.** Install the previous release, run M2 so the index exists, then upgrade to the candidate the way the README describes.
-- Pass: M1 now reports `$VERSION`.
+- A fresh home must report `$VERSION`. When an existing runtime is retained, verify that its original version still starts, then use the candidate installer for new hosts. Test the original 0.10.0 launcher after enrolling `agy` and `grok`.
 - Pass: the fixtures' `project-progress/` folders, the index and the opt-out state are unchanged.
 
 **U2. Uninstall.**
 - Claude Code: `claude plugin uninstall breadcrumbs@breadcrumbs`.
 - Codex: `codex plugin remove breadcrumbs@breadcrumbs`.
 - Hermes: `bc uninstall -g hermes`.
-- `agy`: delete the skill folder and the `mcp_config.json` entry.
+- Gemini (agy) and Grok Build: `bc uninstall -g agy` and `bc uninstall -g grok`. Check that unrelated configuration survives and repeat removal to confirm it is safe.
 - Pass: the skill and MCP server are gone.
 - Pass: every `project-progress/` folder, `~/.awesome-progress-tracker/` and the opt-out state survive.
 
 ## 6. Record the results
 
-Copy this table into the release notes or `RELEASE_CHECKLIST.md`. Use `PASS`, `FAIL`, `PARTIAL` or `N/A`, and link evidence for every `FAIL` or `PARTIAL`. Evidence can be a screenshot, a transcript excerpt, or `git show --stat` output.
+Copy this table into the release notes or `RELEASE_CHECKLIST.md`. Use `PASS`, `FAIL`, `PARTIAL`, `NOT TESTED` or `N/A`, and link evidence for every `FAIL` or `PARTIAL`. Evidence can be a screenshot, a transcript excerpt, or `git show --stat` output.
 
-| Check | Claude Code | Codex CLI | Antigravity | Hermes |
-| --- | --- | --- | --- | --- |
-| M1 version and tools | | | | |
-| M2 MCP read/update/read-back | | | | |
-| M3 asks before init, opt-out | | | | |
-| M4 resume and record | | | | |
-| M5 progress stays private | | | | |
-| H1 resume context | | | N/A | N/A |
-| H2 init prompt mid-session | | | N/A | N/A |
-| H3 edit reminder once | | | N/A | N/A |
-| H4 commit guard | | | N/A | N/A |
-| H5 stop reminder | | | N/A | N/A |
-| H6 read-only leaves no trace | | | N/A | N/A |
-| H7 leftover edits | | | N/A | N/A |
-| H8 interrupted session | | | N/A | N/A |
-| H9 checkpoint drift | | | N/A | N/A |
-| H10 compaction baseline | | N/A | N/A | N/A |
-| H11 hook trust | N/A | | N/A | N/A |
-| U1 upgrade keeps data | | | | |
-| U2 uninstall keeps data | | | | |
+| Check | Claude Code | Codex CLI | Gemini (agy) | Grok Build | Hermes |
+| --- | --- | --- | --- | --- | --- |
+| M1 version and tools | | | | | |
+| M2 MCP read/update/read-back | | | | | |
+| M3 asks before init, opt-out | | | | | |
+| M4 resume and record | | | | | |
+| M5 progress stays private | | | | | |
+| H1 resume context | | | N/A | N/A | N/A |
+| H2 init prompt mid-session | | | N/A | N/A | N/A |
+| H3 edit reminder once | | | N/A | N/A | N/A |
+| H4 commit guard | | | N/A | N/A | N/A |
+| H5 stop reminder | | | N/A | N/A | N/A |
+| H6 read-only leaves no trace | | | N/A | N/A | N/A |
+| H7 leftover edits | | | N/A | N/A | N/A |
+| H8 interrupted session | | | N/A | N/A | N/A |
+| H9 checkpoint drift | | | N/A | N/A | N/A |
+| H10 compaction baseline | | N/A | N/A | N/A | N/A |
+| H11 hook trust | N/A | | N/A | N/A | N/A |
+| U1 upgrade keeps data | | | | | |
+| U2 uninstall keeps data | | | | | |
 
-Record the host versions you tested with (`claude --version`, `codex --version`, `agy --version`, `hermes --version`) and the operating system.
+Record the host versions you tested with (`claude --version`, `codex --version`, `agy --version`, `grok --version`, `hermes --version`) and the operating system.
 
 **Release-blocking failures:**
 - A version mismatch in M1.

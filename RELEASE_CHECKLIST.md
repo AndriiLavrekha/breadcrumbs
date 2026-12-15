@@ -1,16 +1,38 @@
 # Release Checklist
 
-Every release: `npm test`, `npm run typecheck` and `npm run build` pass, CI is green, and every check in [`MANUAL_TESTING.md`](MANUAL_TESTING.md) has a recorded result for Claude Code, Codex CLI, Antigravity and Hermes Agent.
+Follow the [release procedure](AGENTS.md#release-process) and [host checks](MANUAL_TESTING.md). Copy the following checks for each release. Keep final public verification in the handoff so the tagged commit and tested archive stay unchanged.
 
-## Stable releases from v0.10.0
+- [ ] Confirm scope, permissions, clean main baseline, unused version, tag and npm dist-tag.
+- [ ] Synchronize all six version fields. Update the notice, badge, installation examples, release notes and host matrix.
+- [ ] Run `npm ci`, build, typecheck, bench:build, tests and a clean distribution comparison.
+- [ ] Test the packed archive outside the checkout in disposable profiles. Verify all five hosts at their supported level. Record missing coverage.
+- [ ] Freeze the versioned archive and SHA256SUMS. For stable releases also include the identical `breadcrumbs.tgz` and both SHA-256 digests.
+- [ ] Check Windows and Ubuntu CI on the exact commit before pushing the annotated tag.
+- [ ] For stable releases confirm `git ls-remote origin stable` matches `git rev-parse "vX.Y.Z^{commit}"`. Never move stable for a prerelease.
+- [ ] Verify the GitHub release flags, latest endpoint, downloaded digests, tagged Hermes skill and public MCP handshake.
+- [ ] Publish the same archive with public access and the intended npm dist-tag when authorized. Verify the public tarball digest and a fresh anonymous install.
+- [ ] Record release links, SHA, checksum, test results and outstanding actions. Clean only disposable files.
 
-- [ ] Verify the npm account owns the `@andriilavrekha` scope. After the stable GitHub checks pass, publish the identical tested archive with `npm publish ./andriilavrekha-breadcrumbs-X.Y.Z.tgz --access public --tag latest`. Complete owner authentication when prompted.
-- [ ] Confirm `npm view @andriilavrekha/breadcrumbs@latest version` matches the stable tag. Compare the public npm tarball against the GitHub SHA-256 digest. Verify `npx @andriilavrekha/breadcrumbs install` without registry credentials in a fresh directory and cache using disposable host profiles as described in TESTING.md.
+## Breadcrumbs v0.11.0 stable
 
-- [ ] Download both `andriilavrekha-breadcrumbs-X.Y.Z.tgz` and `breadcrumbs.tgz` from the release.
-- [ ] Verify both SHA-256 digests match each other and their entries in `SHA256SUMS`.
-- [ ] After CI passes, confirm `git ls-remote origin stable` reports the commit from `git rev-parse "vX.Y.Z^{commit}"`. Never move `stable` for release candidates.
-- [ ] For v0.10.0, switch the README marketplace commands to `https://github.com/AndriiLavrekha/breadcrumbs.git#stable` for Claude Code and `--ref stable` for Codex only after the remote branch exists. Record that `install -g claude` now enrolls an existing native plugin in the release notes.
+Windows, 2026-12-15. The first run inherited a manual discovery root. Clearing that override restored the intended test environment. All 31 suites passed with 714 tests passed and three POSIX-only tests skipped. Both clean builds matched the committed distribution. Typecheck and benchmark compilation passed.
+
+| Check | Claude Code | Codex | Gemini (agy) | Grok Build | Hermes |
+| --- | --- | --- | --- | --- | --- |
+| M1 version and tools | PASS | PASS | PARTIAL | PASS | PARTIAL |
+| M2 read, update and read-back | PARTIAL | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M3 consent and opt-out | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED | NOT TESTED |
+| M4 resume and record | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED | NOT TESTED |
+| M5 private progress | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED | NOT TESTED |
+| H1–H9 hook behavior | PARTIAL | PARTIAL | N/A | N/A | N/A |
+| H10 compaction baseline | PARTIAL | N/A | N/A | N/A | N/A |
+| H11 hook trust | N/A | NOT TESTED | N/A | N/A | N/A |
+| U1 existing runtime and data | PARTIAL | PARTIAL | PARTIAL | PARTIAL | NOT TESTED |
+| U2 removal and preservation | PARTIAL | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+
+- Claude Code 2.1.347 and Codex CLI 0.177.4 installed the native candidate and listed 0.11.0. Both plugin servers returned the exact six tools and passed direct refresh, read, update, gate, read-back and index checks. Managed installs passed doctor. Automated hook checks cover adapters, consent and privacy. No signed-in sessions or new trust grants.
+- Antigravity CLI 1.5.31 listed the enabled local launcher. Grok Build 1.0.112 listed all six tools through `grok mcp list-tools breadcrumbs`. Both passed managed install verification. With 0.10.0 active, both installed and uninstalled without replacing the original launcher. The original CLI remained usable and progress and opt-out data survived.
+- Hermes coverage used a fake runner to check the tagged skill URL and [automated lifecycle checks](tests/mcp/cli.test.ts). No live Hermes release session. The shared server and [offline package tests](tests/plugin/distribution.test.ts) cover MCP independently of host interaction. No host model conversations were run.
 
 ## Breadcrumbs v0.10.0 stable
 
