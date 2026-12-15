@@ -13,10 +13,10 @@ import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
 import { sha256 } from "./hash.js";
-import { detectHosts, findOnPath, pickHosts, planInstall, renderPlan } from "./install-plan.js";
-import { enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState } from "./install-home.js";
+import { detectHosts, findOnPath, labels, pickHosts, planInstall, renderPlan } from "./install-plan.js";
+import { AGENTS, enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState } from "./install-home.js";
 import { ensureInstalled, SHIM_NAMES, verifyRelease } from "./install-release.js";
-import { changeManagedFiles, fileProviderStatus, requireLauncher } from "./file-install.js";
+import { changeManagedFiles, fileProviderStatus, providerFiles, requireLauncher } from "./file-install.js";
 import { listProjectTrackingStates, resetProjectTrackingState, setProjectTrackingState } from "./project-state.js";
 const TEMPLATE_DIR = path.join(PACKAGE_ROOT, "templates", "project-progress");
 export { defaultCommandRunner };
@@ -24,13 +24,14 @@ export function helpText() {
     return `Breadcrumbs
 
 Usage:
-  breadcrumbs install [--all | -g claude|codex|hermes] [--roots <paths>] [--verify]
+  breadcrumbs install [--all | -g claude|codex|agy|grok|hermes] [--roots <paths>] [--verify]
   breadcrumbs install-mcp [--all | -g claude|codex] [--roots <paths>] [--local] [--verify]
+  breadcrumbs install-mcp -g agy|grok [--roots <paths>] [--verify]
   breadcrumbs install-mcp -g hermes [--roots <paths>] [--verify]
-  breadcrumbs doctor [-g claude|codex|hermes] [--json]
-  breadcrumbs uninstall [-g claude|codex|hermes]
+  breadcrumbs doctor [-g claude|codex|agy|grok|hermes] [--json]
+  breadcrumbs uninstall [-g claude|codex|agy|grok|hermes]
   breadcrumbs uninstall [-g claude|codex] --scope project
-  breadcrumbs status [-g claude|codex|hermes]
+  breadcrumbs status [-g claude|codex|agy|grok|hermes]
   breadcrumbs state list
   breadcrumbs state set [directory] --state opted-in|opted-out|initialized|unknown
   breadcrumbs state reset [directory]
@@ -40,7 +41,7 @@ Usage:
   breadcrumbs help
 
 Commands:
-  install  Install bootstrap instructions for Claude Code/Codex or Skill + MCP for Hermes.
+  install  Install bootstrap instructions for Claude Code, Codex and Grok Build, or skill + MCP for Gemini (agy) and Hermes.
   install-mcp  Install only MCP configuration; Hermes MCP is profile-managed.
   --all  Install for all detected supported hosts without prompting.
   doctor  Verify the agent-specific install plus project/index state.
@@ -127,8 +128,14 @@ function homeDirectory(options) {
         throw new Error("Could not determine the user home directory.");
     return homeDir;
 }
+function checkScope(agent, scope) {
+    if (scope === "project" && (agent === "agy" || agent === "grok")) {
+        throw new Error(labels[agent] + " supports user scope only.");
+    }
+}
 export async function installAgent(options = {}) {
     const agent = options.agent ?? "claude";
+    checkScope(agent, options.scope);
     const roots = normalizeRoots(options);
     if (agent === "hermes" && options.scope === "project") {
         throw new Error("Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported.");
@@ -152,6 +159,7 @@ export async function uninstallAgent(options = {}) {
     return { agent, changedFiles };
 }
 export async function uninstallProjectMcp(cwd = process.cwd(), agent = "claude") {
+    checkScope(agent, "project");
     if (agent === "hermes")
         throw new Error("Hermes only supports profile-managed MCP.");
     const changedFiles = await changeManagedFiles(agent, cwd, { scope: "project", cwd }, "", true);
@@ -159,6 +167,7 @@ export async function uninstallProjectMcp(cwd = process.cwd(), agent = "claude")
 }
 export async function readStatus(options = {}) {
     const agent = options.agent ?? "claude";
+    checkScope(agent, options.scope);
     const projectProgress = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
     return agent === "hermes"
         ? hermesStatus(options, projectProgress)
@@ -167,12 +176,17 @@ export async function readStatus(options = {}) {
 function printInstalled(result, mcpOnly) {
     const message = result.agent === "hermes"
         ? `Installed Breadcrumbs ${mcpOnly ? "MCP server" : "Skill + MCP"} for Hermes.`
-        : `Installed Breadcrumbs ${mcpOnly ? "MCP config" : "bootstrap"} for ${result.agent}.`;
+        : result.agent === "agy" || result.agent === "grok"
+            ? `Installed Breadcrumbs ${mcpOnly ? "MCP" : "skill and MCP"} for ${labels[result.agent]}.`
+            : `Installed Breadcrumbs ${mcpOnly ? "MCP config" : "bootstrap"} for ${result.agent}.`;
     console.log(message);
     for (const file of result.writtenFiles) {
         console.log(`- ${file}`);
     }
-    if (result.agent === "hermes") {
+    if (result.agent === "agy" || result.agent === "grok") {
+        console.log(`Restart ${labels[result.agent]} to load Breadcrumbs.`);
+    }
+    else if (result.agent === "hermes") {
         console.log(`Restart Hermes so it reloads the ${mcpOnly ? "" : "skill and "}MCP server.`);
         console.log("Run `breadcrumbs status -g hermes` and `breadcrumbs doctor -g hermes` to verify setup.");
     }
@@ -248,7 +262,7 @@ export async function installSelected(options) {
         console.log(`Breadcrumbs ${activeVersion} is already installed; integrations use it.`);
     const additions = [];
     for (const { host, index, selected, note } of rows) {
-        if (!selected || host === "gemini" || host === "antigravity")
+        if (!selected)
             continue;
         const profile = profileId(host, homeDir);
         try {
@@ -265,9 +279,10 @@ export async function installSelected(options) {
                 ...options, agent: host, homeDir, launcher: paths.launcher, skillSource: paths.release(activeVersion)
             });
             const components = options.mcpOnly ? ["mcp"]
-                : host === "hermes" ? ["skill", "mcp"] : host === "codex" ? ["bootstrap", "mcp", "skill"] : ["bootstrap", "mcp"];
-            const digest = host === "codex" && !options.mcpOnly
-                ? sha256(await readUtf8(path.join(homeDir, ".codex", "skills", "breadcrumbs", "SKILL.md"))) : undefined;
+                : host === "hermes" || host === "agy" ? ["skill", "mcp"]
+                    : host === "claude" ? ["bootstrap", "mcp"] : ["bootstrap", "mcp", "skill"];
+            const digest = host !== "hermes" && components.includes("skill")
+                ? sha256(await readUtf8(providerFiles(host, homeDir, {}).skill)) : undefined;
             for (const component of components) {
                 additions.push({
                     host, profile, scope: "user", component, owner: host === "hermes" ? "host-registration" : "managed-file",
@@ -418,7 +433,7 @@ export async function runDoctor(options = {}) {
     const integrationChecks = codexPlugin ? [
         { name: "plugin", ok: true, message: "Breadcrumbs plugin is registered in Codex" }
     ] : [
-        ...(mcpOnly ? [] : [{
+        ...(mcpOnly || agent === "agy" ? [] : [{
                 name: "bootstrap",
                 ok: status.bootstrapInstalled || status.pluginInstalled === true,
                 message: status.bootstrapInstalled
@@ -450,11 +465,11 @@ export async function runDoctor(options = {}) {
                 : "current project is not initialized; the agent should ask before initializing"
         }
     ];
-    if (agent === "codex" && !mcpOnly && !codexPlugin) {
+    if (agent !== "claude" && !mcpOnly && !codexPlugin) {
         checks.push({
             name: "skill",
             ok: status.skillInstalled === true,
-            message: status.skillInstalled ? "Codex skill is installed" : "Codex skill is missing"
+            message: `${labels[agent]} skill is ${status.skillInstalled ? "installed" : "missing"}`
         });
     }
     return {
@@ -496,20 +511,11 @@ export function parseArgs(argv) {
         else if (arg.startsWith("--project=")) {
             parsed.projectName = arg.slice("--project=".length);
         }
-        else if (arg === "-g" || arg === "--agent") {
-            const value = rest[index + 1];
-            if (value !== "claude" && value !== "codex" && value !== "hermes") {
-                throw new Error(`${arg} requires claude, codex, or hermes`);
-            }
-            parsed.agent = value;
-            index += 1;
-        }
-        else if (arg.startsWith("--agent=")) {
-            const value = arg.slice("--agent=".length);
-            if (value !== "claude" && value !== "codex" && value !== "hermes") {
-                throw new Error("--agent requires claude, codex, or hermes");
-            }
-            parsed.agent = value;
+        else if (arg === "-g" || arg === "--agent" || arg.startsWith("--agent=")) {
+            const value = arg.startsWith("--agent=") ? arg.slice("--agent=".length) : rest[++index];
+            parsed.agent = AGENTS.find(host => host === value);
+            if (!parsed.agent)
+                throw new Error("Agent selection requires claude, codex, agy, grok, or hermes");
         }
         else if (arg === "--roots") {
             const value = rest[index + 1];
@@ -562,6 +568,7 @@ export function parseArgs(argv) {
             throw new Error(`Unexpected argument: ${arg}`);
         }
     }
+    checkScope(parsed.agent, parsed.scope);
     if (parsed.all && (parsed.agent || parsed.scope === "project")) {
         throw new Error("--all cannot be combined with -g, --agent or project scope.");
     }
@@ -680,7 +687,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
     if (parsed.command === "uninstall") {
         const agent = parsed.agent ?? "claude";
-        if (parsed.scope !== "project" && agent !== "hermes" && await hasNativePlugin(agent, {})) {
+        if (parsed.scope !== "project" && (agent === "claude" || agent === "codex") && await hasNativePlugin(agent, {})) {
             await removeEnrollments(agent, true);
             console.log(`Left the native ${agent} plugin and managed files unchanged.`);
             return 0;
@@ -692,6 +699,9 @@ export async function runCli(argv = process.argv.slice(2)) {
             await removeEnrollments(result.agent);
         if (parsed.scope === "project") {
             console.log(`Removed project MCP config for ${result.agent}.`);
+        }
+        else if (result.agent === "agy" || result.agent === "grok") {
+            console.log(`Removed managed Breadcrumbs files for ${labels[result.agent]}.`);
         }
         else if (result.agent === "hermes") {
             console.log("Removed Breadcrumbs Skill + MCP for Hermes.");

@@ -10,7 +10,7 @@ function validIntegration(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const entry = value as Partial<Integration>;
   const verified = entry.lastVerified;
-  return typeof entry.host === "string" && ["claude", "codex", "hermes"].includes(entry.host) &&
+  return typeof entry.host === "string" && ["claude", "codex", "agy", "grok", "hermes"].includes(entry.host) &&
     typeof entry.profile === "string" && entry.scope === "user" &&
     typeof entry.component === "string" && ["bootstrap", "mcp", "skill", "plugin"].includes(entry.component) &&
     typeof entry.owner === "string" && ["managed-file", "host-registration", "native-plugin"].includes(entry.owner) &&
@@ -30,7 +30,8 @@ async function loadCli() {
       !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(state.active) ||
       (state.previous !== undefined && typeof state.previous !== "string") ||
       typeof state.operationId !== "string" || !Array.isArray(state.integrations) ||
-      !state.integrations.every(validIntegration)) {
+      !state.integrations.every(validIntegration) || (state.additionalIntegrations !== undefined &&
+        (!Array.isArray(state.additionalIntegrations) || !state.additionalIntegrations.every(validIntegration)))) {
     throw new Error("Invalid or unsupported installation state.");
   }
   const cli = path.join(root, "versions", state.active, "dist/src/cli.js");

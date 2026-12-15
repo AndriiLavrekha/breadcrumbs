@@ -65,6 +65,19 @@ describe("installation state", () => {
     expect((await fs.stat(file)).mtimeMs).toBe(100000);
   });
 
+  it("keeps the active 0.10.0 launcher readable when new hosts enroll", async () => {
+    const hosts = [{ ...entry, host: "agy" }, { ...entry, host: "grok" }] as const;
+    const mixed = { ...state, active: "0.10.0", integrations: [entry, ...hosts] };
+    await writeInstallState(root, mixed);
+    const saved = JSON.parse(await fs.readFile(homePaths(root).state, "utf8"));
+    expect(saved.integrations).toEqual([entry]);
+    expect(await readInstallState(root)).toEqual({ kind: "ok", state: mixed });
+    expect(await writeInstallState(root, mixed)).toBe(false);
+    const upgraded = { ...mixed, active: "0.11.0" };
+    await writeInstallState(root, upgraded);
+    expect(JSON.parse(await fs.readFile(homePaths(root).state, "utf8"))).toEqual(upgraded);
+  });
+
   const verified = { version: "0.10.0", at: "2026-12-14", outcome: "restart-required", action: "restart" } as const;
 
   it("keeps extra fields alongside valid integration metadata", async () => {
@@ -77,7 +90,7 @@ describe("installation state", () => {
   it.each([
     "{not json", JSON.stringify({ ...state, schema: 2 }), '{"schema":1}',
     JSON.stringify({ ...state, active: "../outside" }), JSON.stringify({ ...state, integrations: {} }),
-    JSON.stringify({ ...state, operationId: 1 }), JSON.stringify({ ...state, previous: false }),
+    JSON.stringify({ ...state, additionalIntegrations: [null] }), JSON.stringify({ ...state, operationId: 1 }), JSON.stringify({ ...state, previous: false }),
     ...[
       null, {}, { ...entry, host: "other" }, { ...entry, profile: 1 }, { ...entry, scope: "project" },
       { ...entry, component: "unknown" }, { ...entry, owner: "other" }, { ...entry, digest: false },

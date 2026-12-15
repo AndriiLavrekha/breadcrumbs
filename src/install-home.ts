@@ -1,7 +1,9 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { AgentTarget } from "./cli.js";
 import { readUtf8, writeTextAtomic } from "./fs-util.js";
+
+export const AGENTS = ["claude", "codex", "agy", "grok", "hermes"] as const;
+export type AgentTarget = typeof AGENTS[number];
 
 export type Component = "bootstrap" | "mcp" | "skill" | "plugin";
 export type Owner = "managed-file" | "host-registration" | "native-plugin";
@@ -77,7 +79,7 @@ function validIntegration(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const entry = value as Partial<Integration>;
   const verified = entry.lastVerified;
-  return typeof entry.host === "string" && ["claude", "codex", "hermes"].includes(entry.host) &&
+  return typeof entry.host === "string" && AGENTS.includes(entry.host) &&
     typeof entry.profile === "string" && entry.scope === "user" &&
     typeof entry.component === "string" && ["bootstrap", "mcp", "skill", "plugin"].includes(entry.component) &&
     typeof entry.owner === "string" && ["managed-file", "host-registration", "native-plugin"].includes(entry.owner) &&
@@ -100,6 +102,13 @@ async function loadState(file: string): Promise<{ result: StateRead; text?: stri
         !state.integrations.every(validIntegration)) {
       throw new Error("Invalid or unsupported installation state.");
     }
+    if (state.additionalIntegrations !== undefined) {
+      if (!Array.isArray(state.additionalIntegrations) || !state.additionalIntegrations.every(validIntegration)) {
+        throw new Error("Invalid additional integrations.");
+      }
+      state.integrations = state.integrations.concat(state.additionalIntegrations);
+      delete state.additionalIntegrations;
+    }
     return { result: { kind: "ok", state }, text };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { result: { kind: "missing" } };
@@ -117,7 +126,13 @@ export async function writeInstallState(root: string, state: InstallState): Prom
   const file = homePaths(root).state;
   const { result, text } = await loadState(file);
   if (result.kind === "unreadable") throw new Error(result.reason);
-  const next = JSON.stringify(state, null, 2) + "\n";
+  // The published 0.10.0 launcher rejects unfamiliar hosts but preserves extra state fields.
+  const newer = (entry: Integration) => entry.host === "agy" || entry.host === "grok";
+  const additionalIntegrations = state.active === "0.10.0" ? state.integrations.filter(newer) : [];
+  const stored = additionalIntegrations.length
+    ? { ...state, integrations: state.integrations.filter(entry => !newer(entry)), additionalIntegrations }
+    : state;
+  const next = JSON.stringify(stored, null, 2) + "\n";
   if (text === next) return false;
   await fs.mkdir(root, { recursive: true });
   await writeTextAtomic(file, next, result.kind === "missing");
@@ -136,6 +151,7 @@ export function enroll(state: InstallState, integration: Integration): InstallSt
 }
 
 export function profileId(host: AgentTarget, homeDir: string, env = process.env): string {
-  const profile = host === "hermes" ? env.HERMES_HOME ?? "active" : path.join(homeDir, `.${host}`);
+  const profile = host === "hermes" ? env.HERMES_HOME ?? "active"
+    : host === "agy" ? path.join(homeDir, ".gemini", "antigravity-cli") : path.join(homeDir, `.${host}`);
   return profile.replaceAll("\\", "/");
 }

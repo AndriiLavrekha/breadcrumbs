@@ -4,6 +4,10 @@ Validate a real install with Claude Code and Codex. Use temporary projects first
 
 For the per-release checklist across Claude Code, Codex, Antigravity and Hermes, see [`MANUAL_TESTING.md`](MANUAL_TESTING.md).
 
+## Five-host picker in the development build
+
+In disposable homes, run `node dist/src/cli.js install` and check for Claude Code, Codex, Gemini (agy), Grok Build and Hermes in that order. The `gemini` executable alone must not select `agy`. Select the two new agents, restart both and check `agy mcp list`, `grok mcp list` and `grok mcp list-tools breadcrumbs`. Confirm six tools and verify the skill in each host. Run `node dist/src/cli.js uninstall -g agy` and repeat for `-g grok`. Check that unrelated servers and user instructions remain.
+
 ## Preflight
 
 For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens with detected agents checked. Move with the arrow keys and press Space to toggle a checkbox. Confirm that unavailable rows are skipped. Press Esc and check that nothing was installed. Run the command again, select an agent, press Enter, and check that `breadcrumbs status` reports the published version after following the PATH instructions.

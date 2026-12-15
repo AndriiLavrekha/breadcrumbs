@@ -65,6 +65,8 @@ Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCR
 | --- | --- |
 | **Claude Code** | [Claude Code plugin](#install-as-a-claude-code-plugin-recommended) — zero-config, one marketplace add |
 | **Codex** | [Codex plugin](#install-as-a-codex-plugin-recommended) — native plugin flow, no `config.toml` editing |
+| **Gemini (agy)** | [Antigravity CLI](#gemini-agy-and-grok-build) — user skill and MCP |
+| **Grok Build** | [Grok Build](#gemini-agy-and-grok-build) — instructions, skill and MCP |
 | **Hermes Agent** | [Hermes install](#install-for-hermes-agent) — Skill + MCP only; lifecycle hooks are deferred |
 | **Gemini CLI / Copilot / Cursor** | Drop `skills/breadcrumbs/SKILL.md` into `~/.agents/skills` or a repo's `.agents/skills` |
 | **MCP client or CLI only** | [Manual install](#initialize-a-project) and, if needed, [MCP Server](#mcp-server) |
@@ -72,6 +74,22 @@ Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCR
 > Requires Node.js >= 18. Hooks and MCP server run entirely on Node — no Python needed.
 
 After installing a plugin, start a new agent session. Run `breadcrumbs doctor -g codex` (or `--json` for scripting) to check setup.
+
+## Gemini (agy) and Grok Build
+
+The development installer supports five hosts in this order: Claude Code, Codex, Gemini (agy), Grok Build and Hermes. The published v0.10.0 CLI predates the two new targets. From a built checkout, run:
+
+```sh
+node dist/src/cli.js install -g agy --verify
+node dist/src/cli.js install -g grok --verify
+```
+
+Both integrations use the local launcher and a user-level skill. Use `install-mcp` to install just the server. Use the same `-g` value with `status`, `doctor` and `uninstall`. If v0.10.0 is still the active runtime, use the newer installer for these commands. The old CLI knows only its original three hosts.
+
+- **Gemini (agy)** targets Antigravity CLI. It writes the skill under `~/.gemini/antigravity-cli/skills/breadcrumbs/` and registers the server in `~/.gemini/config/mcp_config.json`. It leaves Gemini CLI settings and the shared `GEMINI.md` alone.
+- **Grok Build** uses `~/.grok/skills/breadcrumbs/`, `~/.grok/config.toml` and a managed block in `~/.grok/AGENTS.md`.
+
+Restart the selected host after installation. These integrations do not install lifecycle hooks.
 
 ## Install As A Claude Code Plugin (recommended)
 

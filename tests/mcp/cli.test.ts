@@ -21,7 +21,7 @@ import {
   setProjectState,
   uninstallAgent
 } from "../../src/cli.js";
-import { homePaths, type Integration } from "../../src/install-home.js";
+import { homePaths, readInstallState, type Integration } from "../../src/install-home.js";
 import { ensureInstalled, SHIM_NAMES } from "../../src/install-release.js";
 import * as pkg from "../../src/package.js";
 import { sha256 } from "../../src/hash.js";
@@ -199,11 +199,12 @@ describe("guided install", () => {
 
   it("redraws toggles immediately, skips disabled rows and installs only checked hosts", async () => {
     await fs.mkdir(path.join(homeDir, ".claude"));
+    commandRunner.mockResolvedValue({ stdout: "breadcrumbs enabled", stderr: "" });
     const { results, text } = await pick(" \x1b[A\x1b[B\x1b[B \r");
     expect(text).toContain("> [x] Claude Code");
     expect(text).toContain("> [ ] Claude Code");
     expect(text).toContain("> [x] Codex");
-    expect(text).toContain("[-] Gemini CLI");
+    expect(text).toContain("[-] Hermes");
     expect(text).not.toContain("> [-]");
     expect(results).toMatchObject([{ host: "codex", ok: true }]);
     expect(await fs.readdir(homeDir)).not.toContain(".claude.json");
@@ -218,6 +219,76 @@ describe("guided install", () => {
     expect((await pick(keys)).results).toEqual([]);
     expect(output()).toContain("No changes made.");
     expect(await fs.readdir(homeDir)).toEqual([]);
+  });
+
+  it.each(["agy", "grok"] as const)("installs, verifies and removes only managed %s files", async agent => {
+    const agy = agent === "agy";
+    const profile = path.join(homeDir, agy ? ".gemini/antigravity-cli" : ".grok");
+    const config = agy ? path.join(homeDir, ".gemini/config/mcp_config.json") : path.join(profile, "config.toml");
+    const skill = path.join(profile, "skills/breadcrumbs/SKILL.md");
+    const other = agy ? '{"mcpServers":{"other":{"command":"keep"}}}' : '[other]\nname = "keep"\n';
+    await fs.mkdir(path.dirname(config), { recursive: true });
+    await fs.writeFile(config, other);
+    const roots = "C:/Jane Doe/project";
+    expect(parseArgs(["install", "--agent=" + agent]).agent).toBe(agent);
+    expect(() => parseArgs(["install", "-g", agent, "--local"])).toThrow(/user scope/);
+    expect(await runCli(["install", "-g", agent, "--roots", roots, "--verify"])).toBe(0);
+    const content = await fs.readFile(config, "utf8");
+    expect(content).toContain(JSON.stringify(paths.launcher));
+    expect(content).toContain(roots);
+    expect(content).toContain("keep");
+    if (agy) {
+      expect(JSON.parse(content).mcpServers.breadcrumbs).toEqual({
+        command: "node", args: [paths.launcher, "mcp"], env: { PROJECT_PROGRESS_ROOTS: roots }
+      });
+      expect((await fs.readdir(path.join(homeDir, ".gemini"))).sort()).toEqual(["antigravity-cli", "config"]);
+    } else {
+      expect(content).toContain("[mcp_servers.breadcrumbs]");
+      expect(await fs.readFile(path.join(profile, "AGENTS.md"), "utf8")).toContain("Grok Build");
+    }
+    const installed = await fs.readFile(skill, "utf8");
+    expect(await readStatus({ agent, homeDir })).toMatchObject({ skillInstalled: true, mcpConfigured: true });
+    const enrolled = await readInstallState(paths.root);
+    expect(enrolled.kind === "ok" && enrolled.state.integrations).toContainEqual({
+      host: agent, profile: profile.replaceAll("\\", "/"), component: "skill", scope: "user", owner: "managed-file",
+      digest: sha256(installed)
+    });
+    const state = await fs.readFile(paths.state, "utf8");
+    expect(await runCli(["install", "-g", agent])).toBe(0);
+    expect(await fs.readFile(paths.state, "utf8")).toBe(state);
+    expect(await fs.readFile(config, "utf8")).toBe(content);
+    expect(await runCli(["uninstall", "-g", agent])).toBe(0);
+    expect(await fs.readFile(config, "utf8")).toContain("keep");
+    expect(await fs.readFile(config, "utf8")).not.toContain("breadcrumbs");
+    await expect(fs.stat(skill)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readInstallState(paths.root)).toMatchObject({ state: { integrations: [] } });
+    expect(await runCli(["install-mcp", "-g", agent, "--verify"])).toBe(0);
+    expect(await readStatus({ agent, homeDir })).toMatchObject({ skillInstalled: false, mcpConfigured: true });
+    const edited = (await fs.readFile(config, "utf8")).replace('"node"', '"custom"');
+    await fs.writeFile(config, edited);
+    expect(await runCli(["install", "-g", agent])).toBe(1);
+    await expect(runCli(["uninstall", "-g", agent])).rejects.toThrow(/modified/);
+    expect(await fs.readFile(config, "utf8")).toBe(edited);
+    await expect(fs.stat(skill)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("protects an unmarked Grok registration written with dotted TOML keys", async () => {
+    const profile = path.join(homeDir, ".grok");
+    await fs.mkdir(profile);
+    const config = path.join(profile, "config.toml");
+    const previous = 'mcp_servers."breadcrumbs".command = "custom"\n';
+    await fs.writeFile(config, previous);
+    expect(await runCli(["install", "-g", "grok"])).toBe(1);
+    expect(await fs.readFile(config, "utf8")).toBe(previous);
+    expect(await fs.readdir(profile)).toEqual(["config.toml"]);
+  });
+
+  it("selects Gemini (agy) and Grok Build together without a Gemini CLI row", async () => {
+    const { results, text } = await pick("\x1b[B\x1b[B \x1b[B \r");
+    expect(text).toContain("Gemini (agy)");
+    expect(text).toContain("Grok Build");
+    expect(text).not.toContain("Gemini CLI");
+    expect(results).toEqual([expect.objectContaining({ host: "agy", ok: true }), expect.objectContaining({ host: "grok", ok: true })]);
   });
 
   it("fails an unavailable target and reports skipped probes with --all", async () => {
@@ -712,8 +783,8 @@ describe("npm CLI", () => {
     expect(parseArgs(["install", "-g", "codex"]).agent).toBe("codex");
     expect(parseArgs(["install", "-g", "hermes"]).agent).toBe("hermes");
     expect(parseArgs(["install", "--agent=hermes"]).agent).toBe("hermes");
-    expect(helpText()).toContain("claude|codex|hermes");
-    expect(helpText()).toContain("Install bootstrap instructions for Claude Code/Codex or Skill + MCP for Hermes.");
+    expect(helpText()).toContain("claude|codex|agy|grok|hermes");
+    expect(helpText()).toContain("Grok Build, or skill + MCP for Gemini (agy) and Hermes.");
     expect(helpText()).not.toContain("global bootstrap instructions for Claude Code, Codex, or Hermes");
     expect(helpText()).toContain("install-mcp -g hermes [--roots <paths>] [--verify]");
     expect(helpText()).not.toContain("uninstall [-g claude|codex|hermes] [--scope project]");
@@ -734,7 +805,7 @@ describe("npm CLI", () => {
       stateCommand: "reset",
       targetDir: "C:/repo"
     });
-    expect(() => parseArgs(["install", "-g", "both"])).toThrow(/claude, codex, or hermes/);
+    expect(() => parseArgs(["install", "-g", "both"])).toThrow(/claude, codex, agy, grok, or hermes/);
   });
 
   it("rejects project-local scope for Hermes-managed MCP commands", () => {

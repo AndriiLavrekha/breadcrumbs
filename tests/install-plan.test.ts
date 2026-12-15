@@ -10,30 +10,30 @@ describe("installation plan", () => {
   const hosts: Detection[] = [
     { ...clean, host: "claude" },
     { ...clean, host: "codex" },
-    { ...clean, host: "hermes" },
-    { ...clean, host: "gemini", supported: false },
-    { ...clean, host: "antigravity", supported: false }
+    { ...clean, host: "agy" },
+    { ...clean, host: "grok" },
+    { ...clean, host: "hermes" }
   ];
 
   it("shows checkboxes and selects only supported detections", () => {
     const rows = planInstall(hosts, { interactive: true });
-    expect(rows.map(row => row.selected)).toEqual([true, true, true, false, false]);
+    expect(rows.map(row => row.selected)).toEqual([true, true, true, true, true]);
     expect(rows.map(row => row.action)).toEqual([
       "Install bootstrap and MCP", "Install bootstrap and MCP", "Install skill and MCP",
-      "Not yet supported", "Not yet supported"
+      "Install bootstrap and MCP", "Install skill and MCP"
     ]);
-    expect(rows.slice(3).every(row => !row.selectable)).toBe(true);
+    expect(rows.every(row => row.selectable)).toBe(true);
     expect(rows[1].index).toBe(2);
     const output = renderPlan(rows, "my home", "my launcher");
     expect(output).toContain("Home     my home\nLauncher my launcher");
-    expect(output).toContain("[-] Gemini CLI");
+    expect(output).toContain("[x] Gemini (agy)");
     expect(output).not.toContain("1. [");
   });
 
   it("keeps the unattended Claude default and respects explicit targets and --all", () => {
     const missing = [{ ...hosts[0], detected: false }, ...hosts.slice(1)];
     for (const [options, expected] of [
-      [{}, ["claude"]], [{ agent: "codex" }, ["codex"]], [{ all: true }, ["codex", "hermes"]]
+      [{}, ["claude"]], [{ agent: "codex" }, ["codex"]], [{ all: true }, ["codex", "agy", "grok", "hermes"]]
     ] as const) {
       const rows = planInstall(missing, { interactive: false, ...options });
       expect(rows.filter(row => row.selected).map(row => row.host)).toEqual(expected);
@@ -41,7 +41,7 @@ describe("installation plan", () => {
   });
 
   it("skips existing Hermes registrations unless explicitly targeted", () => {
-    const registered = [{ ...hosts[2], managed: true }];
+    const registered = [{ ...hosts[4], managed: true }];
     for (const options of [{ interactive: true }, { interactive: false, all: true }]) {
       expect(planInstall(registered, options)[0]).toMatchObject({
         selected: false, selectable: false, action: "Already registered: left unchanged"
@@ -122,7 +122,7 @@ describe("offline host detection", () => {
     const results = await detectHosts({ homeDir, commandRunner, env: {} });
     const rows = planInstall(results, { interactive: false, all: true });
     expect(rows[1].selected).toBe(true);
-    for (const index of [0, 2]) {
+    for (const index of [0, 4]) {
       expect(results[index].error).toBeTruthy();
       expect(rows[index]).toMatchObject({
         action: "Unavailable", note: results[index].error, selectable: false, selected: false
@@ -138,7 +138,7 @@ describe("offline host detection", () => {
     await fs.writeFile(path.join(homeDir, ".codex/config.toml"), '[plugins."breadcrumbs@breadcrumbs"]\n');
     const results = await detectHosts({ homeDir, commandRunner, env: {} });
     expect(planInstall(results, { interactive: true })[1]).toMatchObject({ selectable: false, action: "Unavailable" });
-    expect(results[2].detected).toBe(true);
+    expect(results[4].detected).toBe(true);
   });
 
   it.each(["breadcrumbs", "awesome-progress-tracker"])("skips disabled Hermes registration %s", async name => {
@@ -155,16 +155,19 @@ describe("offline host detection", () => {
     expect(findOnPath("agy", { PATH: '"' + homeDir + '"', PATHEXT: ".cmd" })).toBe(file);
   });
 
-  it("checks Hermes by command and unsupported hosts by PATH in stable order", async () => {
+  it("checks Hermes by command and agy and grok by PATH in stable order", async () => {
     const env = { PATH: path.delimiter + homeDir, PATHEXT: ".CMD" };
     const agy = process.platform === "win32" ? "agy.CMD" : "agy";
-    for (const name of ["gemini", agy]) await fs.writeFile(path.join(homeDir, name), "");
+    await fs.writeFile(path.join(homeDir, "gemini"), "");
+    await fs.mkdir(path.join(homeDir, ".gemini"));
+    expect((await detectHosts({ homeDir, commandRunner, env, hosts: ["agy"] }))[0].detected).toBe(false);
+    for (const name of ["grok", agy]) await fs.writeFile(path.join(homeDir, name), "");
     expect(findOnPath("agy", env)).toBe(path.join(homeDir, agy));
     const results = await detectHosts({ homeDir, commandRunner, env });
-    expect(results.map(d => d.host)).toEqual(["claude", "codex", "hermes", "gemini", "antigravity"]);
+    expect(results.map(d => d.host)).toEqual(["claude", "codex", "agy", "grok", "hermes"]);
     expect(results.map(d => d.detected)).toEqual([false, false, true, true, true]);
     expect(commandRunner.mock.calls[0].slice(0, 2)).toEqual(["hermes", ["--version"]]);
-    expect(results[2].managed).toBe(true);
+    expect(results[4].managed).toBe(true);
     commandRunner.mockRejectedValueOnce(new Error("not found"));
     expect(await detectHosts({ homeDir, commandRunner, env, hosts: ["hermes"] }))
       .toMatchObject([{ detected: false, managed: false }]);

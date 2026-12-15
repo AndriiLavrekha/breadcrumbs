@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { readUtf8, writeTextAtomic } from "./fs-util.js";
+export const AGENTS = ["claude", "codex", "agy", "grok", "hermes"];
 export function resolveInstallHome(options = {}) {
     const env = options.env ?? process.env;
     const root = options.breadcrumbsHome ?? env.BREADCRUMBS_HOME;
@@ -30,7 +31,7 @@ function validIntegration(value) {
         return false;
     const entry = value;
     const verified = entry.lastVerified;
-    return typeof entry.host === "string" && ["claude", "codex", "hermes"].includes(entry.host) &&
+    return typeof entry.host === "string" && AGENTS.includes(entry.host) &&
         typeof entry.profile === "string" && entry.scope === "user" &&
         typeof entry.component === "string" && ["bootstrap", "mcp", "skill", "plugin"].includes(entry.component) &&
         typeof entry.owner === "string" && ["managed-file", "host-registration", "native-plugin"].includes(entry.owner) &&
@@ -50,6 +51,13 @@ async function loadState(file) {
             !state.integrations.every(validIntegration)) {
             throw new Error("Invalid or unsupported installation state.");
         }
+        if (state.additionalIntegrations !== undefined) {
+            if (!Array.isArray(state.additionalIntegrations) || !state.additionalIntegrations.every(validIntegration)) {
+                throw new Error("Invalid additional integrations.");
+            }
+            state.integrations = state.integrations.concat(state.additionalIntegrations);
+            delete state.additionalIntegrations;
+        }
         return { result: { kind: "ok", state }, text };
     }
     catch (error) {
@@ -68,7 +76,13 @@ export async function writeInstallState(root, state) {
     const { result, text } = await loadState(file);
     if (result.kind === "unreadable")
         throw new Error(result.reason);
-    const next = JSON.stringify(state, null, 2) + "\n";
+    // The published 0.10.0 launcher rejects unfamiliar hosts but preserves extra state fields.
+    const newer = (entry) => entry.host === "agy" || entry.host === "grok";
+    const additionalIntegrations = state.active === "0.10.0" ? state.integrations.filter(newer) : [];
+    const stored = additionalIntegrations.length
+        ? { ...state, integrations: state.integrations.filter(entry => !newer(entry)), additionalIntegrations }
+        : state;
+    const next = JSON.stringify(stored, null, 2) + "\n";
     if (text === next)
         return false;
     await fs.mkdir(root, { recursive: true });
@@ -86,6 +100,7 @@ export function enroll(state, integration) {
     return { ...state, integrations };
 }
 export function profileId(host, homeDir, env = process.env) {
-    const profile = host === "hermes" ? env.HERMES_HOME ?? "active" : path.join(homeDir, `.${host}`);
+    const profile = host === "hermes" ? env.HERMES_HOME ?? "active"
+        : host === "agy" ? path.join(homeDir, ".gemini", "antigravity-cli") : path.join(homeDir, `.${host}`);
     return profile.replaceAll("\\", "/");
 }

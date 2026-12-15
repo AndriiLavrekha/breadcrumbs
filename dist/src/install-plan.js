@@ -1,11 +1,11 @@
 import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
+import { AGENTS, profileId } from "./install-home.js";
 import { fileProviderStatus } from "./file-install.js";
 import { pathExists } from "./fs-util.js";
 import { hermesStatus } from "./hermes.js";
-const hosts = ["claude", "codex", "hermes", "gemini", "antigravity"];
-const labels = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", gemini: "Gemini CLI", antigravity: "Antigravity" };
+export const labels = { claude: "Claude Code", codex: "Codex", agy: "Gemini (agy)", grok: "Grok Build", hermes: "Hermes" };
 export function findOnPath(name, env = process.env, skipDir) {
     const extensions = [""];
     if (process.platform === "win32")
@@ -46,14 +46,9 @@ export async function detectHosts(options) {
     const { homeDir, commandRunner, env } = options;
     const projectProgress = path.join(homeDir, "project-progress", "Progress.md");
     const results = [];
-    for (const host of hosts) {
+    for (const host of AGENTS) {
         if (options.hosts && !options.hosts.includes(host))
             continue;
-        if (host === "gemini" || host === "antigravity") {
-            const detected = Boolean(findOnPath(host === "gemini" ? "gemini" : "agy", env));
-            results.push({ host, detected, supported: false, managed: false });
-            continue;
-        }
         try {
             if (host === "hermes") {
                 try {
@@ -67,7 +62,7 @@ export async function detectHosts(options) {
                 results.push({ host, detected: true, supported: true, managed: status.mcpRegistered || !!status.skillInstalled });
                 continue;
             }
-            const profile = path.join(homeDir, "." + host);
+            const profile = profileId(host, homeDir);
             const status = await fileProviderStatus(host, homeDir, {}, projectProgress);
             const managed = status.bootstrapInstalled || status.mcpConfigured || !!status.skillInstalled;
             const native = host === "codex" ? await codexPlugin(profile, status.files.mcpConfig)
@@ -77,7 +72,7 @@ export async function detectHosts(options) {
         }
         catch (cause) {
             const error = host === "hermes" ? "Could not list Hermes skills or MCP servers"
-                : cause instanceof SyntaxError ? "Invalid JSON in Claude Code configuration"
+                : cause instanceof SyntaxError ? "Invalid JSON in " + labels[host] + " configuration"
                     : "Could not read " + labels[host] + " configuration or plugin cache";
             results.push({ host, detected: true, supported: true, managed: false, error });
         }
@@ -99,8 +94,8 @@ export function planInstall(detections, selection) {
             action = "Already registered: left unchanged";
         else if (native)
             action = "Coordinate through " + labels[host];
-        else if (host === "hermes")
-            action = "Install skill and MCP";
+        else if (host === "hermes" || host === "agy")
+            action = managed ? "Update managed integration" : "Install skill and MCP";
         else
             action = managed ? "Update managed integration" : "Install bootstrap and MCP";
         const row = { index: i + 1, host, selectable, selected, action };

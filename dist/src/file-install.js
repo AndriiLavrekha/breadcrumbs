@@ -3,20 +3,20 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { enqueueWrite, pathExists, readUtf8, writeTextAtomic } from "./fs-util.js";
 import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_ROOT, PACKAGE_SPEC, releasePackage } from "./package.js";
-import { homePaths, readInstallState, resolveInstallHome } from "./install-home.js";
+import { homePaths, profileId, readInstallState, resolveInstallHome } from "./install-home.js";
 const BOOTSTRAP_START = "<!-- breadcrumbs:start -->";
 const BOOTSTRAP_END = "<!-- breadcrumbs:end -->";
-const CODEX_MCP_START = "# breadcrumbs:mcp:start";
-const CODEX_MCP_END = "# breadcrumbs:mcp:end";
+const TOML_MCP_START = "# breadcrumbs:mcp:start";
+const TOML_MCP_END = "# breadcrumbs:mcp:end";
 const LEGACY_MARKERS = {
     [BOOTSTRAP_START]: ["<!-- awesome-progress-tracker:start -->", "<!-- awesome-progress-tracker:end -->"],
-    [CODEX_MCP_START]: ["# awesome-progress-tracker:mcp:start", "# awesome-progress-tracker:mcp:end"]
+    [TOML_MCP_START]: ["# awesome-progress-tracker:mcp:start", "# awesome-progress-tracker:mcp:end"]
 };
 function bootstrapBlock(agent, launch) {
     const command = launch.kind === "launcher"
         ? `node "${launch.path}"`
         : `npx ${launch.spec === OLD_SPEC || launch.spec === FIRST_TARBALL ? "" : "--allow-remote=root "}--package=${launch.spec} breadcrumbs`;
-    const agentName = agent === "codex" ? "Codex" : "Claude Code";
+    const agentName = agent === "grok" ? "Grok Build" : agent === "codex" ? "Codex" : "Claude Code";
     return `${BOOTSTRAP_START}
 ## Breadcrumbs
 
@@ -60,10 +60,10 @@ function managedSpec(file, value) {
         return { kind: "npx", spec: value };
     return modified(file);
 }
-function mcpServerConfig(roots, launch) {
+function mcpServerConfig(roots, launch, agy = false) {
     const env = { PROJECT_PROGRESS_ROOTS: roots };
     if (launch.kind === "launcher")
-        return { type: "stdio", command: "node", args: [launch.path, "mcp"], env };
+        return { ...(!agy && { type: "stdio" }), command: "node", args: [launch.path, "mcp"], env };
     const { spec } = launch;
     if (spec === OLD_SPEC)
         env.npm_config_allow_git = "all";
@@ -76,10 +76,10 @@ function mcpServerConfig(roots, launch) {
         env
     };
 }
-function codexMcpBlock(roots, launch) {
+function tomlMcpBlock(roots, launch) {
     const { command, args, env } = mcpServerConfig(roots, launch);
     const settings = Object.entries(env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join("\n");
-    return `${CODEX_MCP_START}
+    return `${TOML_MCP_START}
 [mcp_servers.${MCP_SERVER_NAME}]
 command = "${command}"
 args = [${args.map((arg) => JSON.stringify(arg)).join(", ")}]
@@ -87,7 +87,7 @@ startup_timeout_sec = 20
 
 [mcp_servers.${MCP_SERVER_NAME}.env]
 ${settings}
-${CODEX_MCP_END}`;
+${TOML_MCP_END}`;
 }
 function modified(file) {
     throw new Error(`${file}: modified or conflicting Breadcrumbs configuration. Back up your changes and reconcile the managed content before retrying.`);
@@ -107,10 +107,10 @@ function parseSetting(file, value) {
     return modified(file);
 }
 function editBlock(file, raw, agent, roots, launch, remove) {
-    const [start, end] = roots === undefined ? [BOOTSTRAP_START, BOOTSTRAP_END] : [CODEX_MCP_START, CODEX_MCP_END];
+    const [start, end] = roots === undefined ? [BOOTSTRAP_START, BOOTSTRAP_END] : [TOML_MCP_START, TOML_MCP_END];
     const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
-    const block = (previous) => (roots ? codexMcpBlock(roots(previous), launch) : bootstrapBlock(agent, launch)).replace(/\n/g, eol);
-    if (start === CODEX_MCP_START && (LEGACY_MARKERS[start].some((marker) => raw.includes(marker)) ||
+    const block = (previous) => (roots ? tomlMcpBlock(roots(previous), launch) : bootstrapBlock(agent, launch)).replace(/\n/g, eol);
+    if (start === TOML_MCP_START && (LEGACY_MARKERS[start].some((marker) => raw.includes(marker)) ||
         /^\s*(?:\[\s*)?["']?mcp_servers["']?\s*\.\s*["']?awesome-progress-tracker["']?\s*[.\]=]/m.test(raw))) {
         legacyConflict(file);
     }
@@ -125,7 +125,7 @@ function editBlock(file, raw, agent, roots, launch, remove) {
             modified(file);
         const current = raw.slice(first, last + end.length).replace(/\r\n/g, "\n");
         let previous;
-        if (start === CODEX_MCP_START) {
+        if (start === TOML_MCP_START) {
             const previousRoots = current.match(/^PROJECT_PROGRESS_ROOTS = (".*")$/m)?.[1];
             const launcher = current.match(/^args = \[("(?:[^"\\]|\\.)*"), "mcp"\]$/m)?.[1];
             const spec = managedSpec(file, launcher ? parseSetting(file, launcher)
@@ -133,7 +133,7 @@ function editBlock(file, raw, agent, roots, launch, remove) {
             if (!previousRoots)
                 modified(file);
             previous = parseSetting(file, previousRoots);
-            if (current !== codexMcpBlock(previous, spec))
+            if (current !== tomlMcpBlock(previous, spec))
                 modified(file);
         }
         else {
@@ -148,7 +148,7 @@ function editBlock(file, raw, agent, roots, launch, remove) {
     }
     if (remove)
         return raw;
-    if (start === CODEX_MCP_START && /^\s*\[\s*mcp_servers\s*\.\s*["']?breadcrumbs["']?\s*[.\]]/m.test(raw))
+    if (start === TOML_MCP_START && /^\s*(?:\[\s*)?["']?mcp_servers["']?\s*\.\s*["']?breadcrumbs["']?\s*[.\]=]/m.test(raw))
         modified(file);
     const separator = !raw ? "" : raw.endsWith("\n") ? eol : eol + eol;
     return raw + separator + block() + eol;
@@ -159,7 +159,7 @@ function jsonObject(file, text) {
         throw new Error(`${file} must contain a JSON object`);
     return parsed;
 }
-function editServers(file, raw, roots, launch, remove) {
+function editServers(file, raw, roots, launch, remove, agy) {
     const config = jsonObject(file, raw);
     const servers = config.mcpServers === undefined ? {} : config.mcpServers;
     if (!servers || typeof servers !== "object" || Array.isArray(servers))
@@ -173,7 +173,7 @@ function editServers(file, raw, roots, launch, remove) {
         previousRoots = current?.env?.PROJECT_PROGRESS_ROOTS;
         const spec = managedSpec(file, current?.args?.[current.command === "node" ? 0 : 1]);
         if (typeof previousRoots !== "string" ||
-            !isDeepStrictEqual(current, mcpServerConfig(previousRoots, spec)))
+            (agy && spec.kind !== "launcher") || !isDeepStrictEqual(current, mcpServerConfig(previousRoots, spec, agy)))
             modified(file);
     }
     else if (remove)
@@ -181,7 +181,7 @@ function editServers(file, raw, roots, launch, remove) {
     if (remove)
         delete entries[MCP_SERVER_NAME];
     else
-        entries[MCP_SERVER_NAME] = mcpServerConfig(roots(previousRoots), launch);
+        entries[MCP_SERVER_NAME] = mcpServerConfig(roots(previousRoots), launch, agy);
     config.mcpServers = entries;
     return JSON.stringify(config, null, 2) + "\n";
 }
@@ -232,13 +232,14 @@ async function applyPlan(edits) {
         throw error;
     }
 }
-function providerFiles(agent, homeDir, options) {
-    const profile = path.join(homeDir, "." + agent);
+export function providerFiles(agent, homeDir, options) {
+    const profile = profileId(agent, homeDir);
     const project = options.scope === "project";
     return {
-        bootstrap: path.join(profile, agent === "codex" ? "AGENTS.md" : "CLAUDE.md"),
+        bootstrap: agent === "agy" ? undefined : path.join(profile, agent === "claude" ? "CLAUDE.md" : "AGENTS.md"),
         mcpConfig: project ? path.join(options.cwd ?? process.cwd(), ".mcp.json")
-            : agent === "codex" ? path.join(profile, "config.toml") : path.join(homeDir, ".claude.json"),
+            : agent === "agy" ? path.join(homeDir, ".gemini", "config", "mcp_config.json")
+                : agent === "claude" ? path.join(homeDir, ".claude.json") : path.join(profile, "config.toml"),
         skill: path.join(profile, "skills", "breadcrumbs", "SKILL.md"),
         legacySkill: path.join(profile, "skills", "awesome-progress-tracker", "SKILL.md")
     };
@@ -253,16 +254,16 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
     return enqueueWrite(mcpConfig, async () => {
         const edits = [];
         if (options.scope !== "project") {
-            const before = await snapshot(bootstrap);
-            if (LEGACY_MARKERS[BOOTSTRAP_START].some((marker) => before?.includes(marker)))
+            const before = bootstrap && await snapshot(bootstrap);
+            if (bootstrap && LEGACY_MARKERS[BOOTSTRAP_START].some((marker) => before?.includes(marker)))
                 legacyConflict(bootstrap);
-            if (agent === "codex" && await snapshot(legacySkill) !== undefined)
+            if (agent !== "claude" && await snapshot(legacySkill) !== undefined)
                 legacyConflict(legacySkill);
-            if (!options.mcpOnly && (!remove || before !== undefined)) {
+            if (bootstrap && !options.mcpOnly && (!remove || before !== undefined)) {
                 const after = editBlock(bootstrap, before ?? "", agent, undefined, launch, remove);
                 edits.push({ file: bootstrap, before, after });
             }
-            if (agent === "codex" && !options.mcpOnly) {
+            if (agent !== "claude" && !options.mcpOnly) {
                 const current = await snapshot(skill);
                 const skillPath = path.join("skills", "breadcrumbs", "SKILL.md");
                 const installed = await readUtf8(path.join(options.skillSource ?? PACKAGE_ROOT, skillPath));
@@ -285,9 +286,9 @@ export async function changeManagedFiles(agent, homeDir, options, roots, remove)
         }
         const before = await snapshot(mcpConfig);
         if (!remove || before !== undefined) {
-            const after = agent === "codex" && options.scope !== "project"
+            const after = (agent === "codex" || agent === "grok") && options.scope !== "project"
                 ? editBlock(mcpConfig, before ?? "", agent, selectRoots, launch, remove)
-                : editServers(mcpConfig, before ?? "", selectRoots, launch, remove);
+                : editServers(mcpConfig, before ?? "", selectRoots, launch, remove, agent === "agy");
             edits.push({ file: mcpConfig, before, after });
         }
         await applyPlan(edits);
@@ -325,9 +326,9 @@ export async function fileProviderStatus(agent, homeDir, options, projectProgres
     const { bootstrap, mcpConfig, skill, legacySkill } = providerFiles(agent, homeDir, options);
     const projectScope = options.scope === "project";
     const projectInitialized = await pathExists(projectProgress);
-    const bootstrapInstalled = !projectScope && await fileContains(bootstrap, BOOTSTRAP_START);
-    if (agent === "claude" || projectScope) {
-        const plugin = projectScope ? undefined : await claudePluginInstalled(homeDir);
+    const bootstrapInstalled = !projectScope && !!bootstrap && await fileContains(bootstrap, BOOTSTRAP_START);
+    if (agent === "claude" || agent === "agy" || projectScope) {
+        const plugin = agent === "claude" && !projectScope ? await claudePluginInstalled(homeDir) : undefined;
         const { mcpServers } = jsonObject(mcpConfig, await snapshot(mcpConfig) ?? "");
         return {
             agent, projectInitialized, bootstrapInstalled,
@@ -335,14 +336,15 @@ export async function fileProviderStatus(agent, homeDir, options, projectProgres
                 (MCP_SERVER_NAME in mcpServers || LEGACY_MCP_SERVER_NAME in mcpServers)),
             pluginInstalled: plugin?.installed ?? false,
             ...(plugin?.version && { pluginVersion: plugin.version }),
-            files: { ...(!projectScope && { bootstrap }), mcpConfig, projectProgress }
+            ...(agent === "agy" && { skillInstalled: await pathExists(skill) }),
+            files: { ...(!projectScope && bootstrap && { bootstrap }), ...(agent === "agy" && { skill }), mcpConfig, projectProgress }
         };
     }
     const target = !(await pathExists(skill)) && await pathExists(legacySkill) ? legacySkill : skill;
     return {
         agent, projectInitialized, bootstrapInstalled,
-        mcpConfigured: await fileContains(mcpConfig, CODEX_MCP_START),
+        mcpConfigured: await fileContains(mcpConfig, TOML_MCP_START),
         skillInstalled: await pathExists(target),
-        files: { bootstrap, skill: target, mcpConfig, projectProgress }
+        files: { ...(bootstrap && { bootstrap }), skill: target, mcpConfig, projectProgress }
     };
 }
