@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseProjectSummary } from "./mcp/markdown.js";
 import { enqueueWrite, pathExists, readUtf8 } from "./fs-util.js";
@@ -14,7 +13,7 @@ import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
 import { sha256 } from "./hash.js";
-import { detectHosts, findOnPath, planInstall, renderPlan } from "./install-plan.js";
+import { detectHosts, findOnPath, pickHosts, planInstall, renderPlan } from "./install-plan.js";
 import { enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState } from "./install-home.js";
 import { ensureInstalled, SHIM_NAMES, verifyRelease } from "./install-release.js";
 import { changeManagedFiles, fileProviderStatus, requireLauncher } from "./file-install.js";
@@ -186,15 +185,6 @@ function printInstalled(result, mcpOnly) {
     }
     return message;
 }
-async function askSelection(text) {
-    const input = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-        return await input.question(text);
-    }
-    finally {
-        input.close();
-    }
-}
 function printPathGuidance(bin) {
     const ownBin = path.join(PACKAGE_ROOT, "..", "..", ".bin");
     let onPath = false;
@@ -245,20 +235,9 @@ export async function installSelected(options) {
         }
     }
     if (options.interactive) {
-        console.log(renderPlan(rows, root, paths.launcher));
-        const answer = (await (options.prompt ?? askSelection)("Enter to apply, numbers to choose (e.g. 1,3), q to cancel: ")).trim();
-        if (answer === "q")
+        if (!await pickHosts(rows, root, paths.launcher)) {
+            console.log("Installation cancelled. No changes made.");
             return { rows, results };
-        if (answer) {
-            const choices = answer.split(",").map(value => value.trim());
-            for (const value of choices) {
-                if (!/^\d+$/.test(value) || !rows[Number(value) - 1]?.selectable) {
-                    throw new Error("Invalid selection: " + value);
-                }
-            }
-            const selected = choices.map(Number);
-            for (const row of rows)
-                row.selected = selected.includes(row.index);
         }
     }
     else if (options.all) {

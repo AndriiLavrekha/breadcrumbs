@@ -6,7 +6,7 @@ For the per-release checklist across Claude Code, Codex, Antigravity and Hermes,
 
 ## Preflight
 
-For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens, choose a host, and check that `breadcrumbs status` reports the published version after following the PATH instructions.
+For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens with detected agents checked. Move with the arrow keys and press Space to toggle a checkbox. Confirm that unavailable rows are skipped. Press Esc and check that nothing was installed. Run the command again, select an agent, press Enter, and check that `breadcrumbs status` reports the published version after following the PATH instructions.
 
 ```sh
 npx @andriilavrekha/breadcrumbs install

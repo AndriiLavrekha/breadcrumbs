@@ -15,7 +15,7 @@ describe("installation plan", () => {
     { ...clean, host: "antigravity", supported: false }
   ];
 
-  it("numbers the picker and selects only supported detections", () => {
+  it("shows checkboxes and selects only supported detections", () => {
     const rows = planInstall(hosts, { interactive: true });
     expect(rows.map(row => row.selected)).toEqual([true, true, true, false, false]);
     expect(rows.map(row => row.action)).toEqual([
@@ -26,7 +26,8 @@ describe("installation plan", () => {
     expect(rows[1].index).toBe(2);
     const output = renderPlan(rows, "my home", "my launcher");
     expect(output).toContain("Home     my home\nLauncher my launcher");
-    expect(output).toContain("Gemini CLI");
+    expect(output).toContain("[-] Gemini CLI");
+    expect(output).not.toContain("1. [");
   });
 
   it("keeps the unattended Claude default and respects explicit targets and --all", () => {

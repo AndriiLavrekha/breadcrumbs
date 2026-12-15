@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseProjectSummary } from "./mcp/markdown.js";
 import { enqueueWrite, pathExists, readUtf8 } from "./fs-util.js";
@@ -14,7 +13,7 @@ import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
 import { sha256 } from "./hash.js";
-import { detectHosts, findOnPath, planInstall, renderPlan, type Detection, type PlanRow } from "./install-plan.js";
+import { detectHosts, findOnPath, pickHosts, planInstall, renderPlan, type Detection, type PlanRow } from "./install-plan.js";
 import {
   enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState, type Component, type Integration
 } from "./install-home.js";
@@ -295,15 +294,6 @@ function printInstalled(result: InstallResult, mcpOnly: boolean): string {
   return message;
 }
 
-async function askSelection(text: string): Promise<string> {
-  const input = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await input.question(text);
-  } finally {
-    input.close();
-  }
-}
-
 function printPathGuidance(bin: string): void {
   const ownBin = path.join(PACKAGE_ROOT, "..", "..", ".bin");
   let onPath = false;
@@ -338,7 +328,6 @@ export async function installSelected(options: Pick<InstallOptions,
   "homeDir" | "breadcrumbsHome" | "agent" | "roots" | "mcpOnly" | "commandRunner"> & {
   interactive: boolean;
   all?: boolean;
-  prompt?: (text: string) => Promise<string>;
 }): Promise<{ rows: PlanRow[]; results: HostResult[] }> {
   const homeDir = homeDirectory(options);
   const root = path.resolve(resolveInstallHome(options));
@@ -360,18 +349,9 @@ export async function installSelected(options: Pick<InstallOptions,
     }
   }
   if (options.interactive) {
-    console.log(renderPlan(rows, root, paths.launcher));
-    const answer = (await (options.prompt ?? askSelection)("Enter to apply, numbers to choose (e.g. 1,3), q to cancel: ")).trim();
-    if (answer === "q") return { rows, results };
-    if (answer) {
-      const choices = answer.split(",").map(value => value.trim());
-      for (const value of choices) {
-        if (!/^\d+$/.test(value) || !rows[Number(value) - 1]?.selectable) {
-          throw new Error("Invalid selection: " + value);
-        }
-      }
-      const selected = choices.map(Number);
-      for (const row of rows) row.selected = selected.includes(row.index);
+    if (!await pickHosts(rows, root, paths.launcher)) {
+      console.log("Installation cancelled. No changes made.");
+      return { rows, results };
     }
   } else if (options.all) {
     console.log(renderPlan(rows, root, paths.launcher));

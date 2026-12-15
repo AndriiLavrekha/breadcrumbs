@@ -174,17 +174,49 @@ describe("guided install", () => {
     expect(output()).not.toContain("install_home:");
   });
 
-  it.each([["", "claude"], ["2", "codex"]])("applies interactive selection %j", async (choice, host) => {
+  async function pick(keys: string) {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+    const screen = new PassThrough();
+    let text = "";
+    screen.on("data", chunk => { text += chunk.toString(); });
+    vi.spyOn(process, "stdin", "get").mockReturnValue(input as unknown as typeof process.stdin);
+    vi.spyOn(process, "stdout", "get").mockReturnValue(screen as unknown as typeof process.stdout);
+    input.end(keys);
+    const result = await installSelected({ homeDir, commandRunner, interactive: true });
+    expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(input.listenerCount("keypress")).toBe(0);
+    return { ...result, text };
+  }
+
+  it("accepts checked defaults on Enter and ignores number keys", async () => {
     await fs.mkdir(path.join(homeDir, ".claude"));
-    const { results } = await installSelected({ homeDir, commandRunner, interactive: true, prompt: async () => choice });
-    expect(results).toMatchObject([{ host, ok: true }]);
-    expect(output()).toContain("Breadcrumbs setup");
+    const { results, text } = await pick("2\r");
+    expect(results).toMatchObject([{ host: "claude", ok: true }]);
+    expect(text).toContain("Breadcrumbs setup");
+    expect(text).toContain("Space");
+    expect(text).not.toContain("1. [");
   });
 
-  it.each(["q", "1,4", "20", "2x"])("writes nothing for %j", async choice => {
-    const result = installSelected({ homeDir, commandRunner, interactive: true, prompt: async () => choice });
-    if (choice === "q") expect((await result).results).toEqual([]);
-    else await expect(result).rejects.toThrow(/select/i);
+  it("redraws toggles immediately, skips disabled rows and installs only checked hosts", async () => {
+    await fs.mkdir(path.join(homeDir, ".claude"));
+    const { results, text } = await pick(" \x1b[A\x1b[B\x1b[B \r");
+    expect(text).toContain("> [x] Claude Code");
+    expect(text).toContain("> [ ] Claude Code");
+    expect(text).toContain("> [x] Codex");
+    expect(text).toContain("[-] Gemini CLI");
+    expect(text).not.toContain("> [-]");
+    expect(results).toMatchObject([{ host: "codex", ok: true }]);
+    expect(await fs.readdir(homeDir)).not.toContain(".claude.json");
+  });
+
+  it("confirms multiple agents with Space and Enter", async () => {
+    const { results } = await pick(" \x1b[B \r");
+    expect(results.map(result => result.host)).toEqual(["claude", "codex"]);
+  });
+
+  it.each(["q", "\x1b", "\x03", "\x04", "\r", "", " \x1b[B q"])("writes nothing on cancellation or empty selection %j", async keys => {
+    expect((await pick(keys)).results).toEqual([]);
+    expect(output()).toContain("No changes made.");
     expect(await fs.readdir(homeDir)).toEqual([]);
   });
 

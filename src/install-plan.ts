@@ -1,5 +1,6 @@
 import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
+import { emitKeypressEvents, type Key } from "node:readline";
 import type { AgentTarget, CommandRunner } from "./cli.js";
 import { fileProviderStatus } from "./file-install.js";
 import { pathExists } from "./fs-util.js";
@@ -128,8 +129,74 @@ export function planInstall(detections: Detection[], selection: {
   });
 }
 
+function renderRows(rows: PlanRow[], focus?: PlanRow): string[] {
+  return rows.map(row => {
+    const box = !row.selectable ? "[-]" : row.selected ? "[x]" : "[ ]";
+    return `${row === focus ? ">" : " "} ${box} ${labels[row.host].padEnd(14)} ${row.action}${row.note ? "  " + row.note : ""}`;
+  });
+}
+
+function heading(root: string, launcher: string): string {
+  return `Breadcrumbs setup\n\nHome     ${root}\nLauncher ${launcher}\n\n`;
+}
+
 export function renderPlan(rows: PlanRow[], root: string, launcher: string): string {
-  const lines = rows.map(({ index, host, selected, action, note }) =>
-    `${index}. [${selected ? "x" : " "}] ${labels[host].padEnd(14)} ${action}${note ? "  " + note : ""}`);
-  return ["Breadcrumbs setup", "", ...lines, "", "Home     " + root, "Launcher " + launcher].join("\n");
+  return heading(root, launcher) + renderRows(rows).join("\n");
+}
+
+export async function pickHosts(rows: PlanRow[], root: string, launcher: string): Promise<boolean> {
+  const input = process.stdin;
+  const output = process.stdout;
+  const choices = rows.filter(row => row.selectable);
+  if (!choices.length) {
+    output.write(renderPlan(rows, root, launcher) + "\nNo agents available.\n");
+    return false;
+  }
+
+  let focus = 0;
+  let height = 0;
+  function draw() {
+    const lines = renderRows(rows, choices[focus]);
+    lines.push("", "↑/↓ Move   Space Toggle   Enter Install   Esc/q Cancel");
+    const width = output.columns || 80;
+    const rewind = height ? `\x1b[${height}A\r\x1b[J` : "";
+    output.write(rewind + lines.join("\n") + "\n");
+    height = lines.reduce((n, line) => n + Math.max(1, Math.ceil(line.length / width)), 0);
+  }
+
+  const raw = input.isRaw;
+  const flowing = input.readableFlowing;
+  emitKeypressEvents(input);
+  try {
+    input.setRawMode(true);
+    output.write(heading(root, launcher));
+    draw();
+    return await new Promise<boolean>((resolve, reject) => {
+      function finish(apply = false, error?: Error) {
+        input.off("keypress", onKey);
+        input.off("end", onEnd);
+        input.off("error", onError);
+        if (error) reject(error);
+        else resolve(apply);
+      }
+      function onEnd() { finish(); }
+      function onError(error: Error) { finish(false, error); }
+      function onKey(_: string, key: Key) {
+        if (key.name === "escape" || key.name === "q" || (key.ctrl && (key.name === "c" || key.name === "d"))) return finish();
+        if (key.name === "return" || key.name === "enter") return finish(choices.some(row => row.selected));
+        if (key.name === "up") focus = (focus + choices.length - 1) % choices.length;
+        else if (key.name === "down") focus = (focus + 1) % choices.length;
+        else if (key.name === "space") choices[focus].selected = !choices[focus].selected;
+        else return;
+        draw();
+      }
+      input.once("end", onEnd);
+      input.once("error", onError);
+      input.on("keypress", onKey);
+      input.resume();
+    });
+  } finally {
+    input.setRawMode(raw);
+    if (!flowing) input.pause();
+  }
 }

@@ -57,7 +57,7 @@ If npm cannot fetch the scoped package, use the GitHub release archive or the [v
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
 ```
 
-In a terminal, choose hosts from the installer menu. Without a terminal, `install` defaults to Claude Code. Use `--all` for all detected supported hosts or `-g codex` for Codex alone. If Claude Code or Codex already has the native plugin, the installer records it and skips managed files, even for `install -g claude`.
+In a terminal, detected agents start checked. Use ↑ and ↓ to move, Space to toggle an agent, and Enter to install the checked agents. Press Esc or `q` to cancel. Without a terminal, `install` defaults to Claude Code. Use `--all` for all detected supported hosts or `-g codex` for Codex alone. If Claude Code or Codex already has the native plugin, the installer records it and skips managed files, even for `install -g claude`.
 
 Run the printed command to add `<home>/bin` to PATH. The installer uses `BREADCRUMBS_HOME` or defaults to `~/.breadcrumbs`. It never edits shell profiles or runs `setx`. Managed user MCP servers run the local launcher with Node. Project-local MCP entries still use `npx`.
 
