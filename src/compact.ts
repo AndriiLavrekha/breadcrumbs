@@ -68,8 +68,8 @@ function dedupe(blocks: string[]): string[] {
   });
 }
 
-export function compactProgress(text: string): CompactResult {
-  const { frontmatter, body } = splitFrontmatter(repairEncoding(text));
+export function compactProgress(text: string, repair = true): CompactResult {
+  const { frontmatter, body } = splitFrontmatter(repair ? repairEncoding(text) : text);
   const kept: Block[] = [];
   const moved: string[] = [];
   const movedTitles: string[] = [];
@@ -144,8 +144,8 @@ function sortKey(title: string): string | undefined {
   return `${date[0]} ${time ? time[1] : "00:00"}`;
 }
 
-export function compactSessionLog(text: string): CompactResult {
-  const { frontmatter, body } = splitFrontmatter(repairEncoding(text));
+export function compactSessionLog(text: string, repair = true): CompactResult {
+  const { frontmatter, body } = splitFrontmatter(repair ? repairEncoding(text) : text);
   const head: Block[] = [];
   const moved: string[] = [];
   const entries: Array<{ block: Block; key?: string; index: number }> = [];
@@ -188,7 +188,7 @@ function moveCheckedTasks(blocks: Block[]): { kept: Block[]; groups: string[] } 
   for (const block of blocks) {
     const lines = scanned.get(block)!;
     for (let index = 0; index < lines.length; index += 1) {
-      if (lines[index].inFence || !CHECKED_TASK_RE.test(lines[index].text)) continue;
+      if (lines[index].inFence || lines[index].text.includes("<!-- bc") || !CHECKED_TASK_RE.test(lines[index].text)) continue;
       // The task runs through its last indented line, across blank lines.
       let end = index + 1;
       for (let next = index + 1; next < lines.length; next += 1) {
@@ -230,10 +230,14 @@ function moveCheckedTasks(blocks: Block[]): { kept: Block[]; groups: string[] } 
   return { kept, groups: [...groups].map(([title, lines]) => `## ${title}\n\n${lines.join("\n")}\n`) };
 }
 
-export function compactTasks(text: string): CompactResult {
-  const { frontmatter, body } = splitFrontmatter(repairEncoding(text));
+export function compactTasks(text: string, repair = true): CompactResult {
+  const { frontmatter, body } = splitFrontmatter(repair ? repairEncoding(text) : text);
   const blocks = splitBlocks(body);
-  const finished = blocks.filter((block) => block.level === 2 && !hasOpenTask(scanLines(block.text)));
+  const finished = blocks.filter((block) => {
+    if (block.level !== 2 || block.text.includes("<!-- bc")) return false;
+    const lines = scanLines(block.text);
+    return !hasOpenTask(lines) && lines.some(line => !line.inFence && CHECKED_TASK_RE.test(line.text));
+  });
   const movedBlocks = new Set(finished.slice(0, Math.max(0, finished.length - TASKS_KEEP_FINISHED_BLOCKS)));
   const { kept, groups } = moveCheckedTasks(blocks.filter((block) => !movedBlocks.has(block)));
   const moved = [...blocks.filter((block) => movedBlocks.has(block)).map((block) => block.text), ...groups];
@@ -253,15 +257,15 @@ export interface CompactionPlan {
   notes: string[];
 }
 
-function compactFile(name: string, text: string): CompactResult {
-  if (name === "Progress.md") return compactProgress(text);
-  if (name === "Session Log.md") return compactSessionLog(text);
-  if (name === "Tasks.md") return compactTasks(text);
-  return { kept: repairEncoding(text), moved: [], folded: [], notes: [] };
+function compactFile(name: string, text: string, repair: boolean): CompactResult {
+  if (name === "Progress.md") return compactProgress(text, repair);
+  if (name === "Session Log.md") return compactSessionLog(text, repair);
+  if (name === "Tasks.md") return compactTasks(text, repair);
+  return { kept: repair ? repairEncoding(text) : text, moved: [], folded: [], notes: [] };
 }
 
 // The CLI and health check use the same normalized text, retaining mixed line endings.
-export function planCompaction(files: Map<string, string>, date: string): CompactionPlan {
+export function planCompaction(files: Map<string, string>, date: string, repair = false): CompactionPlan {
   const plan: CompactionPlan = { outputs: new Map(), moved: new Map(), movedBytes: 0, run: "", folded: [], repaired: [], notes: [] };
   const sources: ArchiveSource[] = [];
   for (const [name, text] of files) {
@@ -269,7 +273,10 @@ export function planCompaction(files: Map<string, string>, date: string): Compac
       plan.notes.push(`${name}: skipped because a code fence is unclosed.`);
       continue;
     }
-    const result = compactFile(name, text);
+    if (!repair && hasMojibake(text)) {
+      plan.notes.push(name + ": possible encoding damage. Preview with --repair-encoding.");
+    }
+    const result = compactFile(name, text, repair);
     if (result.kept !== text) plan.outputs.set(name, result.kept);
     if (result.moved.length > 0) {
       plan.moved.set(name, result.moved.map((block) => block.split(/\r?\n/, 1)[0]));
@@ -280,7 +287,7 @@ export function planCompaction(files: Map<string, string>, date: string): Compac
       plan.folded = result.folded;
       for (const line of result.folded) plan.movedBytes += Buffer.byteLength(line) + 1;
     }
-    if (hasMojibake(text)) plan.repaired.push(name);
+    if (repair && hasMojibake(text)) plan.repaired.push(name);
     plan.notes.push(...result.notes);
   }
   plan.run = renderArchiveRun(date, sources);

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { pathExists, readUtf8 } from "./fs-util.js";
 import { LEGACY_MCP_SERVER_NAME, MCP_SERVER_NAME, PACKAGE_VERSION } from "./package.js";
+import { homePaths, profileId, readInstallState, resolveInstallHome } from "./install-home.js";
+import { sha256 } from "./hash.js";
 import type { CommandRunner, CommandRunnerOptions, DoctorCheck, InstallOptions, StatusOptions, StatusResult, UninstallOptions } from "./cli.js";
 
 const HERMES_SKILL_NAME = "breadcrumbs";
@@ -164,7 +166,7 @@ export async function installHermes(options: InstallOptions, roots: string, laun
     const skills = parseHermesSkillList(skillList.stdout);
     if (skills.has(HERMES_SKILL_NAME)) collisions.push(`Hermes skill already exists: ${HERMES_SKILL_NAME}`);
     if (skills.has("project-progress")) {
-      collisions.push("Legacy Hermes skill exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
+      collisions.push("Legacy Hermes skill exists. Inspect it in Hermes and remove it manually before reinstalling.");
     }
   }
 
@@ -174,7 +176,7 @@ export async function installHermes(options: InstallOptions, roots: string, laun
     collisions.push(`Hermes MCP server already exists: ${HERMES_MCP_NAME}`);
   }
   if (servers.has(LEGACY_MCP_SERVER_NAME)) {
-    collisions.push("Legacy Hermes MCP server exists. Run `breadcrumbs uninstall -g hermes` before reinstalling.");
+    collisions.push("Legacy Hermes MCP server exists. Inspect it in Hermes and remove it manually before reinstalling.");
   }
 
   if (collisions.length > 0) {
@@ -192,7 +194,7 @@ export async function installHermes(options: InstallOptions, roots: string, laun
       "add",
       HERMES_MCP_NAME,
       "--command",
-      "node",
+      process.execPath,
       "--env",
       `PROJECT_PROGRESS_ROOTS=${roots}`,
       "--args",
@@ -235,16 +237,36 @@ export async function uninstallHermes(options: UninstallOptions): Promise<string
   const skills = parseHermesSkillList(skillList.stdout);
   const servers = parseHermesMcpList(mcpList.stdout);
 
-  for (const name of [HERMES_MCP_NAME, LEGACY_MCP_SERVER_NAME]) {
-    if (!servers.has(name)) continue;
-    await runHermesCommand(commandRunner, ["mcp", "remove", name], { stdin: "y\n" });
-    changedFiles.push(`Hermes MCP server: ${name}`);
+  const server = servers.has(HERMES_MCP_NAME);
+  const skill = skills.has(HERMES_SKILL_NAME);
+  const manual = new Error("Cannot verify ownership of all Hermes components. Left them unchanged. Review the active profile with hermes mcp list and hermes skills list --source hub, then remove only confirmed entries manually in Hermes.");
+  if (servers.has(LEGACY_MCP_SERVER_NAME) || skills.has("project-progress")) throw manual;
+  if (!server && !skill) return [];
+  const profile = profileId("hermes", "");
+  const root = path.resolve(resolveInstallHome(options));
+  const current = await readInstallState(root);
+  if (!path.isAbsolute(profile) || current.kind !== "ok") throw manual;
+  const enrolled = current.state.integrations.filter(entry => entry.host === "hermes" && entry.profile === profile && entry.owner === "host-registration");
+  if (server) {
+    // Hermes often abbreviates the transport. A truncated row isn't proof.
+    const expected = ["node", process.execPath].map(executable => `${executable} ${homePaths(root).launcher} mcp`);
+    const rows = stripAnsi(mcpList.stdout).split(/\r?\n/).map(line => line.split("│").map(s => s.trim()).filter(Boolean))
+      .filter(cells => cells[0] === HERMES_MCP_NAME);
+    if (!enrolled.some(entry => entry.component === "mcp") || rows.length !== 1 || !expected.includes(rows[0][1])) throw manual;
   }
-
-  for (const name of [HERMES_SKILL_NAME, "project-progress"]) {
-    if (!skills.has(name)) continue;
-    await runHermesCommand(commandRunner, ["skills", "uninstall", name], { stdin: "y\n" });
-    changedFiles.push(`Hermes skill: ${name}`);
+  if (skill) {
+    const digest = enrolled.find(entry => entry.component === "skill")?.digest;
+    if (!digest) throw manual;
+    const content = await readUtf8(path.join(profile, "skills", HERMES_SKILL_NAME, "SKILL.md")).catch(() => undefined);
+    if (!content || sha256(content) !== digest) throw manual;
+  }
+  if (server) {
+    await runHermesCommand(commandRunner, ["mcp", "remove", HERMES_MCP_NAME], { stdin: "y\n" });
+    changedFiles.push(`Hermes MCP server: ${HERMES_MCP_NAME}`);
+  }
+  if (skill) {
+    await runHermesCommand(commandRunner, ["skills", "uninstall", HERMES_SKILL_NAME], { stdin: "y\n" });
+    changedFiles.push(`Hermes skill: ${HERMES_SKILL_NAME}`);
   }
   return changedFiles;
 }

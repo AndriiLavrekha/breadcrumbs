@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   indexJsonPath,
   indexMarkdownPath,
+  matchesProgressPath,
+  purgeProjectIndex,
   renderProjectsMarkdown,
   readProjectIndex,
   refreshProjectIndex,
@@ -33,6 +35,122 @@ function summary(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
 }
 
 describe("project index", () => {
+  it("scrubs legacy sensitive copies during refresh without creating an unwanted Markdown index", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-legacy-private-"));
+    const options = { homeDir, writeMarkdown: false };
+    await refreshProjectIndex([], [], options);
+    await expect(fs.access(indexMarkdownPath(homeDir))).rejects.toThrow();
+    const old = summary({ sensitivity: "sensitive", nextAction: "old private action" });
+    await fs.writeFile(indexJsonPath(homeDir), JSON.stringify({ projects: [old] }));
+    await fs.writeFile(indexMarkdownPath(homeDir), "# Breadcrumbs Projects\n\nold private action\n");
+    await refreshProjectIndex([], [], options);
+    for (const index of [indexJsonPath(homeDir), indexMarkdownPath(homeDir)]) {
+      expect(await fs.readFile(index, "utf8")).not.toContain("old private action");
+    }
+  });
+
+  it.each([
+    { policy: "sensitivity: sensitive", explicitRoots: false, standalone: false },
+    { policy: "index_progress: false", explicitRoots: false, standalone: true },
+    { policy: "sensitivity: sensitive", explicitRoots: true, standalone: true },
+    { policy: "index_progress: false", explicitRoots: true, standalone: false }
+  ])("evicts a previously registered project after changing $policy with roots=$explicitRoots", async ({ policy, explicitRoots, standalone }) => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-registered-"));
+    const dir = path.join(homeDir, "registered");
+    const roots = explicitRoots ? [path.join(homeDir, "other")] : [];
+    if (explicitRoots) await fs.mkdir(roots[0]);
+    const file = path.join(dir, standalone ? "" : "project-progress", "Progress.md");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const cached = summary({ path: dir, progressPath: file, nextAction: "withdraw from local indexes" });
+    await upsertIndexedProject(cached, { homeDir, writeMarkdown: true });
+    await fs.writeFile(file, "---\nproject: Demo\n" + policy + "\n---\n\n## Next Action\n\nnew private text\n");
+    const refreshed = await refreshProjectIndex(roots, [], { homeDir });
+    expect(refreshed.projects).toEqual([]);
+    expect(refreshed.diagnostics).toBeUndefined();
+    for (const index of [indexJsonPath(homeDir), indexMarkdownPath(homeDir)]) {
+      expect(await fs.readFile(index, "utf8")).not.toMatch(/withdraw from local indexes|new private text/);
+    }
+  });
+
+  it("reports an unreadable registered file as a partial check without re-publishing its previous action", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-unreadable-"));
+    const before = await refreshProjectIndex([], [], { homeDir, now: new Date("2020-01-01") });
+    const file = path.join(homeDir, "Progress.md");
+    await upsertIndexedProject(summary({ path: homeDir, progressPath: file }), { homeDir });
+    await fs.writeFile(file, Buffer.from([0xe9]));
+    const refreshed = await refreshProjectIndex([], [], { homeDir });
+    expect(refreshed.diagnostics?.unreadableFiles).toContain(file);
+    expect(refreshed.projects).toEqual([]);
+    expect(refreshed.lastFullScanAt).toBe(before.lastFullScanAt);
+    expect(refreshed.scannedRoots).toBeUndefined();
+  });
+
+  it("accepts only matching absolute checkout and progress paths in cached entries", () => {
+    expect(matchesProgressPath(summary())).toBe(true);
+    expect(matchesProgressPath({ path: "C:/Repo", progressPath: "c:\\repo\\Progress.md" })).toBe(true);
+    expect(matchesProgressPath({ path: "/left", progressPath: "/right/project-progress/Progress.md" })).toBe(false);
+    expect(matchesProgressPath({ path: ".", progressPath: "./Progress.md" })).toBe(false);
+  });
+
+  it("discards mismatched cache paths and symlinked folders without reading their content", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-untrusted-"));
+    const real = path.join(homeDir, "actual");
+    const linked = path.join(homeDir, "linked");
+    await fs.mkdir(real);
+    await fs.symlink(real, linked, "junction");
+    const files = [path.join(real, "Progress.md"), path.join(real, "other.md"), path.join(linked, "Progress.md")];
+    for (const file of files.slice(0, 2)) await fs.writeFile(file, "unrelated");
+    for (const [index, progressPath] of files.entries()) {
+      const dir = [homeDir, real, linked][index];
+      await upsertIndexedProject(summary({ path: dir, progressPath }), { homeDir });
+    }
+    const reads = vi.spyOn(fs, "readFile");
+    try {
+      const refreshed = await refreshProjectIndex([], [], { homeDir });
+      expect(reads.mock.calls.some(([file]) => files.includes(String(file)))).toBe(false);
+      expect(refreshed.projects).toEqual([]);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it("removes existing summaries from both caches when a project stops indexing", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-privacy-"));
+    const project = summary({ nextAction: "withdraw this action" });
+    for (const change of [{ sensitivity: "sensitive" as const }, { indexProgress: false }]) {
+      await upsertIndexedProject(project, { homeDir, writeMarkdown: true });
+      await upsertIndexedProject({ ...project, ...change }, { homeDir });
+      expect((await readProjectIndex({ homeDir })).projects).toEqual([]);
+      for (const file of [indexJsonPath(homeDir), indexMarkdownPath(homeDir)]) {
+        expect(await fs.readFile(file, "utf8")).not.toContain("withdraw this action");
+      }
+    }
+  });
+
+  it("hides older sensitive records before a refresh and purges only the named checkout", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-purge-"));
+    const first = summary();
+    const second = summary({ path: "C:/second", progressPath: "C:/second/project-progress/Progress.md" });
+    const hidden = summary({ sensitivity: "sensitive", nextAction: "old private action", progressPath: "C:/private/Progress.md" });
+    await upsertIndexedProject(first, { homeDir, writeMarkdown: true });
+    await fs.writeFile(indexJsonPath(homeDir), JSON.stringify({ projects: [first, second, hidden] }));
+    expect((await readProjectIndex({ homeDir })).projects).toEqual([first, second]);
+    expect(await purgeProjectIndex(first.path, { homeDir })).toBe(1);
+    expect((await readProjectIndex({ homeDir })).projects).toEqual([second]);
+    expect(await fs.readFile(indexMarkdownPath(homeDir), "utf8")).not.toContain("C:/repo");
+    expect(await fs.readFile(indexJsonPath(homeDir), "utf8")).not.toContain("old private action");
+    expect(await purgeProjectIndex(undefined, { homeDir })).toBe(1);
+    expect((await readProjectIndex({ homeDir })).projects).toEqual([]);
+  });
+
+  it("preserves pagination and the last-write date on an unchanged summary", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-same-"));
+    await upsertIndexedProject(summary(), { homeDir, now: new Date("2020-01-01") });
+    const before = await readProjectIndex({ homeDir });
+    await upsertIndexedProject(summary(), { homeDir });
+    expect(await readProjectIndex({ homeDir })).toEqual(before);
+  });
+
   it("keeps pipes and newlines in one Markdown table cell", () => {
     const markdown = renderProjectsMarkdown({
       schemaVersion: 1, updatedAt: "", projects: [summary({ path: "/repo|a\nb", updated: "x|y" })]

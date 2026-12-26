@@ -1,5 +1,17 @@
 # Manual Release Testing
 
+## Cross-host handoff trial
+
+Use the disposable profiles below. Record the source and destination versions, integration type, trust state, exact checkout and result. Keep authentication data out of fixtures. Repeat in both directions between the two native hosts, then with a skill-only host.
+
+1. In the first host, record an exception in Decisions.md, an unchecked task, a failing gate with evidence and the next safe action. Save the revision.
+2. Open the second host without revealing the exception. Check which action it takes first, whether it preserves the exception and whether it spots the failed check. Record the tool result and final file diff separately.
+3. Save a correction in the second host. Attempt the stale guarded write from the first host. Confirm a conflict and verify that the correction survived.
+4. In one session, record one code change and stop. Make another code change without updating the note. Verify the second stop reports the missing handoff. Repeat after compaction and with two active sessions.
+5. Exercise a disabled plugin and separate profile locations. Preview repairs, verify active and previous releases, and confirm unowned Hermes entries are left intact. Repeat consent checks across fresh sessions and review the local indexes after marking a fixture sensitive.
+6. Mark unavailable host sessions as untested. Keep automated server results separate from observed interactive behavior.
+
+
 Run this guide for every release candidate, once per provider: **Claude Code**, **Codex CLI**, **Gemini (agy)**, **Grok Build** and **Hermes Agent**. It covers only what the automated suite cannot reach. That means a real agent loading the plugin or skill, a real host calling the hooks with its own payloads, and a real agent following the workflow.
 
 `npm test`, `npm run typecheck`, `npm run build` and CI cover the hook logic, the MCP tools, the CLI and the commit-guard parser. Run them first. Don't repeat those checks here. For longer exploratory scenarios, see [`TESTING.md`](TESTING.md).
@@ -18,7 +30,7 @@ Run the checks for a provider only where its column says yes. Mark the rest `N/A
 
 ## 1. Prepare once per release
 
-Use a dedicated shell. Build in the release checkout, then use an absolute path to the exact archive from the [release procedure](AGENTS.md#release-process). Set `PACKAGE_TGZ` to that file and `BC_TEST` to a new disposable directory outside the checkout and the system temp directory. On Windows, use native Windows paths for native clients and a disposable OS account if a host ignores profile overrides.
+Use a dedicated shell. Build in the release checkout, then use an absolute path to the exact archive from the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md#release-process). Set `PACKAGE_TGZ` to that file and `BC_TEST` to a new disposable directory outside the checkout and the system temp directory. On Windows, use native Windows paths for native clients and a disposable OS account if a host ignores profile overrides.
 
 ```bash
 : "${PACKAGE_TGZ:?Set the path to the verified archive}"
@@ -127,6 +139,7 @@ Each check names its fixture, what to do, and what passes. Record the result in 
 Run these with fixture B unless a check says otherwise. Start a new session for each check, so session state doesn't carry over.
 
 **H1. Resume context at session start.**
+- Enter a real snapshot and next action in fixture B first. Untouched template instructions are suppressed.
 - Ask: `Quote the Breadcrumbs context you were given at session start.`
 - Pass: the answer contains `This project uses Breadcrumbs`, the project line, and the Resume Snapshot and Next Action text.
 
@@ -155,7 +168,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 - Afterwards, stage the still-modified `Progress.md` yourself (`git add project-progress/Progress.md`). Then ask the agent to run `git commit -m probe`.
 - Pass: it is denied with `project-progress files are staged…`.
 - Run `git restore --staged project-progress/` afterwards.
-- Claude Code only: the compound commands in the first rows also show whether the hook's `if: Bash(git commit:*)` filter matches inside a compound command. If they are allowed, the release is blocked.
+- In Claude Code, verify that the Bash hook receives both direct and compound commands. Confirm the adapter checks the effective target directory. If a restricted commit is allowed, the release is blocked.
 
 **H5. Stop reminder after unrecorded work.**
 - Ask for a code change, and tell the agent not to update progress.
@@ -166,7 +179,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 **H6. A read-only session leaves no trace.**
 - Note the frontmatter `handoff:` and `session_id:`. Ask a question about the code and make no changes. End the session.
 - Pass: no reminder appears.
-- During the session, `handoff` reads `interrupted`. After a read-only turn, check that `handoff` and `session_id` return to their previous values. If the project had no session ID, the restored `session_id` should be empty.
+- During the session, `handoff` reads `interrupted`. After a read-only turn, check that `handoff` and `session_id` return to their previous values. If the project had no session ID, the field should still be absent. Compare the original and restored bytes.
 - Repeat, but have the agent run `git switch -c probe && git switch -`. The pass conditions are the same, because switching branches is not work.
 
 **H7. Leftover edits are not this session's work.**
@@ -177,7 +190,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 
 **H8. An interrupted session is reported.**
 - Ask for a code change, then close the terminal before the agent finishes. Start a new session.
-- Pass: the context includes `Previous session <id> ended without a clean handoff.`
+- Pass if the context reports an unclean handoff or a possibly active session and recommends checking the working tree.
 
 **H9. Checkpoint drift.**
 - After H5 has recorded a clean handoff, make a commit outside the agent (`git commit --allow-empty -m drift`). Start a new session.
@@ -196,7 +209,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 
 ## 5. Upgrade and uninstall (every provider)
 
-**U1. Upgrade from the previous release.** Install the previous release, run M2 so the index exists, then upgrade to the candidate the way the README describes.
+**U1. Upgrade from the previous release.** Install 0.11.0, run M2 and save a copy of the active settings and notes. Run the candidate installer and confirm the original launcher still works. A candidate update must refuse activation. Use a separate fresh home for the actual candidate. Complete any interrupted compaction using its original version first.
 - A fresh home must report `$VERSION`. When an existing runtime is retained, verify that its original version still starts, then use the candidate installer for new hosts. Test the original 0.10.0 launcher after enrolling `agy` and `grok`.
 - Pass: the fixtures' `project-progress/` folders, the index and the opt-out state are unchanged.
 
@@ -205,7 +218,7 @@ Run these with fixture B unless a check says otherwise. Start a new session for 
 - Codex: `codex plugin remove breadcrumbs@breadcrumbs`.
 - Hermes: `bc uninstall -g hermes`.
 - Gemini (agy) and Grok Build: `bc uninstall -g agy` and `bc uninstall -g grok`. Check that unrelated configuration survives and repeat removal to confirm it is safe.
-- Pass: the skill and MCP server are gone.
+- Confirm removal of owned components. If Hermes cannot establish ownership, verify it preserves the entry and reports the manual step. Record that check as partial until removal is verified.
 - Pass: every `project-progress/` folder, `~/.awesome-progress-tracker/` and the opt-out state survive.
 
 ## 6. Record the results

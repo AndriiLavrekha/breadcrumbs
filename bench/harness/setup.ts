@@ -5,7 +5,7 @@ import path from "node:path";
 // Built-in conditions. Any other name is accepted and leaves the tree as the
 // bundle restored it, so a competitor's memory system can be set up by hand
 // under its own condition name without changing the harness.
-export const CONDITIONS = ["tracker", "baseline"] as const;
+export const CONDITIONS = ["tracker", "baseline", "full"] as const;
 
 export async function materialize(bundlePath: string, targetDir: string): Promise<void> {
   await fs.mkdir(path.dirname(targetDir), { recursive: true });
@@ -36,21 +36,21 @@ export async function applyCondition(
   scenarioDir: string
 ): Promise<void> {
   const overlay = path.join(scenarioDir, "conditions", condition);
-  try {
-    await fs.access(overlay);
-  } catch {
-    return;
+  const present = await fs.access(overlay).then(() => true, error => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  });
+  if (present) {
+    await fs.cp(overlay, targetDir, { recursive: true });
+    // Both conditions should hand the agent a clean working tree.
+    execFileSync("git", ["add", "-A"], { cwd: targetDir, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["-c", "user.email=bench@example.com", "-c", "user.name=Bench", "commit", "-q", "-m", `apply ${condition} condition`],
+      { cwd: targetDir, stdio: "ignore" }
+    );
   }
 
-  await fs.cp(overlay, targetDir, { recursive: true });
-
-  // Commit it, so every condition hands the agent a clean working tree. An
-  // agent that opens on a dirty tree behaves differently, and that difference
-  // would be read as a difference in resumption.
-  execFileSync("git", ["add", "-A"], { cwd: targetDir, stdio: "ignore" });
-  execFileSync(
-    "git",
-    ["-c", "user.email=bench@example.com", "-c", "user.name=Bench", "commit", "-q", "-m", `apply ${condition} condition`],
-    { cwd: targetDir, stdio: "ignore" }
-  );
+  // Keep the clean post-overlay commit reachable if the agent makes commits or switches branches.
+  execFileSync("git", ["update-ref", `refs/bench/${path.basename(scenarioDir)}`, "HEAD"], { cwd: targetDir });
 }

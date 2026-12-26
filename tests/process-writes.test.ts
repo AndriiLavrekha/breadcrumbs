@@ -41,15 +41,21 @@ describe("independent local writers", () => {
     }
   }, 30000);
 
-  it("waits for a live owner and recovers after it is killed", async () => {
+  it.each(["direct", "linked", "linked with pending parent"])("waits for a live owner through a %s path and recovers after it is killed", async kind => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "pp-kill-"));
-    const file = path.join(home, "state.json");
+    const actual = path.join(home, "actual");
+    const alias = path.join(home, "alias");
+    await fs.mkdir(actual);
+    if (kind !== "direct") await fs.symlink(actual, alias, process.platform === "win32" ? "junction" : "dir");
+    const relative = kind === "linked with pending parent" ? "pending/state.json" : "state.json";
+    const file = path.join(actual, relative);
+    const waiterPath = path.join(kind === "direct" ? actual : alias, relative);
     const holder = worker(home, "owner");
     try {
       holder.send({ action: "hold", file });
       await once(holder, "message");
       let entered = false;
-      const waiter = enqueueWrite(file, async () => { entered = true; });
+      const waiter = enqueueWrite(waiterPath, async () => { entered = true; });
       await new Promise((resolve) => setTimeout(resolve, 120));
       expect(entered).toBe(false);
       const exited = once(holder, "exit");

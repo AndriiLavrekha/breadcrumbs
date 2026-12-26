@@ -106,6 +106,8 @@ describe("plugin manifests", () => {
   it("wires lifecycle hooks to the committed adapter", async () => {
     const hooks = await readJson("hooks/hooks.json");
     const events = hooks.hooks;
+    // Let the classifier inspect compound commands and Git's working-directory option.
+    expect(events.PreToolUse.find((group: any) => group.matcher === "Bash").hooks[0].if).toBeUndefined();
     expect(Object.keys(events)).toEqual(expect.arrayContaining(["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"]));
 
     const commands: string[] = [];
@@ -135,7 +137,7 @@ describe("plugin manifests", () => {
     expect(command).toContain("description:");
   });
 
-  it("passes the runtime provider only on Stop", async () => {
+  it("scopes all lifecycle hooks to the same runtime provider", async () => {
     const hooks = await readJson("hooks/hooks.json");
     const commands: string[] = [];
     for (const groups of Object.values<any>(hooks.hooks)) {
@@ -145,7 +147,7 @@ describe("plugin manifests", () => {
     }
     const stop = commands.find((command) => /cc-adapter\.js"?\s+stop\b/.test(command));
     expect(stop).toContain("--provider claude-code");
-    expect(commands.filter((command) => command.includes("session-start")).every((command) => !command.includes("--provider"))).toBe(true);
+    expect(commands.every((command) => command.includes(stop!.slice(stop!.indexOf("--provider"))))).toBe(true);
   });
 });
 
@@ -205,7 +207,7 @@ describe("Codex plugin manifests", () => {
     expect(subs).toEqual(new Set(["session-start", "user-prompt-submit", "pre-commit", "pre-edit", "stop-soft"]));
   });
 
-  it("passes the runtime provider only on Stop", async () => {
+  it("scopes all lifecycle hooks to the same runtime provider", async () => {
     const hooks = await readJson("hooks/hooks-codex.json");
     const commands: string[] = [];
     for (const groups of Object.values<any>(hooks.hooks)) {
@@ -215,7 +217,7 @@ describe("Codex plugin manifests", () => {
     }
     const stop = commands.find((command) => /cc-adapter\.js"?\s+stop-soft\b/.test(command));
     expect(stop).toContain("--provider codex");
-    expect(commands.filter((command) => command.includes("session-start")).every((command) => !command.includes("--provider"))).toBe(true);
+    expect(commands.every((command) => command.includes(stop!.slice(stop!.indexOf("--provider"))))).toBe(true);
   });
 });
 

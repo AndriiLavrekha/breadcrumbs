@@ -11,22 +11,22 @@ describe("project tracking state file safety", () => {
     expect(await listProjectTrackingStates({ homeDir })).toHaveLength(3);
   });
 
-  it.each([[null], [[]], [{ bad: null }]])("recovers from malformed projects %j", async (projects) => {
+  it.each([[null], [[]], [{ bad: null }]])("preserves malformed projects %j", async (projects) => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-state-shape-"));
-    await fs.writeFile(projectStatePath({ homeDir }), JSON.stringify({ schemaVersion: 1, projects }));
-    await setProjectTrackingState("demo", "opted-out", { homeDir });
-    expect(await listProjectTrackingStates({ homeDir })).toMatchObject([{ state: "opted-out" }]);
+    const original = JSON.stringify({ schemaVersion: 1, projects });
+    await fs.writeFile(projectStatePath({ homeDir }), original);
+    await expect(setProjectTrackingState("demo", "opted-out", { homeDir })).rejects.toThrow(/unchanged/);
+    expect(await fs.readFile(projectStatePath({ homeDir }), "utf8")).toEqual(original);
   });
 
-  it("treats a corrupt state file as unknown and recovers on the next write", async () => {
+  it("reports corrupt preferences and never replaces them", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-state-corrupt-"));
     const file = projectStatePath({ homeDir });
     await fs.writeFile(file, '{"schemaVersion":1,"projects":{"a', "utf-8");
 
-    expect((await readProjectTrackingState("C:/repo/demo", { homeDir })).state).toBe("unknown");
-
-    await setProjectTrackingState("C:/repo/demo", "opted-out", { homeDir });
-    expect((await readProjectTrackingState("C:/repo/demo", { homeDir })).state).toBe("opted-out");
+    await expect(readProjectTrackingState("C:/repo/demo", { homeDir })).rejects.toThrow(/unchanged/);
+    await expect(setProjectTrackingState("C:/repo/demo", "opted-out", { homeDir })).rejects.toThrow(/unchanged/);
+    expect(await fs.readFile(file, "utf8")).toBe('{"schemaVersion":1,"projects":{"a');
     expect((await fs.readdir(homeDir)).sort()).toEqual(["project-state.json"]);
   });
 });

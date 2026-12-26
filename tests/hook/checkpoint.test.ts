@@ -30,6 +30,13 @@ async function commit(dir: string, name: string, body: string): Promise<string> 
 }
 
 describe("readCheckpoint", () => {
+  it("ignores tracker bookkeeping in the underlying code checkpoint", async () => {
+    const dir = await makeRepo();
+    await commit(dir, "a.txt", "a");
+    await fs.mkdir(path.join(dir, "project-progress"));
+    await fs.writeFile(path.join(dir, "project-progress", "Progress.md"), "Notes");
+    expect(readCheckpoint(dir, new Date())?.worktree_dirty).toBe(false);
+  });
   it("returns null outside a git repository", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-nogit-"));
     expect(readCheckpoint(dir, new Date())).toBeNull();
@@ -69,7 +76,7 @@ describe("readCheckpoint", () => {
     const cwd = "/some/repo";
     const { git, calls } = stubGit({
       "rev-parse HEAD": "deadbeef",
-      "status --porcelain": "",
+      "status --porcelain -- :(top,exclude,glob)**/project-progress/**": "",
       "rev-parse --abbrev-ref HEAD": "main"
     });
 
@@ -77,7 +84,7 @@ describe("readCheckpoint", () => {
 
     const argLists = calls.map((c) => c.args);
     expect(argLists).toContainEqual(["rev-parse", "HEAD"]);
-    expect(argLists).toContainEqual(["status", "--porcelain"]);
+    expect(argLists).toContainEqual(["status", "--porcelain", "--", ":(top,exclude,glob)**/project-progress/**"]);
     expect(argLists).toContainEqual(["rev-parse", "--abbrev-ref", "HEAD"]);
     for (const call of calls) {
       expect(call.cwd).toBe(cwd);
@@ -87,27 +94,27 @@ describe("readCheckpoint", () => {
   it("treats an empty status string as a clean worktree", () => {
     const { git } = stubGit({
       "rev-parse HEAD": "deadbeef",
-      "status --porcelain": "",
+      "status --porcelain -- :(top,exclude,glob)**/project-progress/**": "",
       "rev-parse --abbrev-ref HEAD": "main"
     });
 
     expect(readCheckpoint("/repo", new Date(), git)!.worktree_dirty).toBe(false);
   });
 
-  it("treats a null status result as a clean worktree", () => {
+  it("treats a null status result as unknown", () => {
     const { git } = stubGit({
       "rev-parse HEAD": "deadbeef",
-      "status --porcelain": null,
+      "status --porcelain -- :(top,exclude,glob)**/project-progress/**": null,
       "rev-parse --abbrev-ref HEAD": "main"
     });
 
-    expect(readCheckpoint("/repo", new Date(), git)!.worktree_dirty).toBe(false);
+    expect(readCheckpoint("/repo", new Date(), git)!.worktree_dirty).toBeUndefined();
   });
 
   it("treats non-empty status output as a dirty worktree", () => {
     const { git } = stubGit({
       "rev-parse HEAD": "deadbeef",
-      "status --porcelain": " M src/a.ts\n",
+      "status --porcelain -- :(top,exclude,glob)**/project-progress/**": " M src/a.ts\n",
       "rev-parse --abbrev-ref HEAD": "main"
     });
 
@@ -122,7 +129,7 @@ describe("readCheckpoint", () => {
     const result = readCheckpoint("/repo", new Date(), git);
 
     expect(result).toBeNull();
-    expect(calls.some((c) => c.args.join(" ") === "status --porcelain")).toBe(false);
+    expect(calls.some((c) => c.args.join(" ") === "status --porcelain -- :(top,exclude,glob)**/project-progress/**")).toBe(false);
   });
 
   it("returns null for a cwd that does not exist", async () => {

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { enqueueWrite, writeTextAtomic } from "./fs-util.js";
+import { enqueueWrite, readUtf8, writeTextAtomic } from "./fs-util.js";
 
 export type ProjectTrackingState = "unknown" | "opted-in" | "opted-out" | "initialized";
 
@@ -54,22 +54,20 @@ function unknownEntry(projectPath: string): ProjectTrackingStateEntry {
 async function readStateFile(options: ProjectStateOptions = {}): Promise<ProjectTrackingStateFile> {
   const filePath = projectStatePath(options);
   try {
-    const raw = await fs.readFile(filePath, "utf-8");
-    const parsed = JSON.parse(raw) as ProjectTrackingStateFile;
+    const parsed = JSON.parse((await readUtf8(filePath)).replace(/^\uFEFF/, "")) as ProjectTrackingStateFile;
     if (parsed?.schemaVersion === 1 && parsed.projects && typeof parsed.projects === "object" && !Array.isArray(parsed.projects)) {
-      for (const [key, entry] of Object.entries(parsed.projects)) {
+      for (const entry of Object.values(parsed.projects)) {
         if (typeof entry?.path !== "string" || typeof entry.updatedAt !== "string" ||
             !["unknown", "opted-in", "opted-out", "initialized"].includes(entry.state)) {
-          delete parsed.projects[key];
+          throw new Error("Invalid preference entry");
         }
       }
       return parsed;
     }
   } catch (error) {
-    // A missing or unparseable file starts empty; permission and other I/O errors still surface.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { schemaVersion: 1, updatedAt: "", projects: {} };
   }
-  return { schemaVersion: 1, updatedAt: "", projects: {} };
+  throw new Error(`${filePath} is unreadable or has an unsupported format. Preferences left unchanged. Check permissions or restore a compatible backup.`);
 }
 
 async function writeStateFile(stateFile: ProjectTrackingStateFile, options: ProjectStateOptions = {}): Promise<void> {

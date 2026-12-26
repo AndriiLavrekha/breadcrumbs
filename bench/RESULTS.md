@@ -2,14 +2,19 @@
 
 ## Methodology
 
-Each scenario is a repository frozen mid-task, distributed as a git bundle so
-it restores byte-exactly. `setup` clones the bundle into a temp directory and
-applies a named condition. A condition is an overlay: `conditions/<name>/` is
-copied into the restored tree and committed, so every condition starts from a
-clean working tree and differs only in what it added. `baseline` ships no
-overlay and is the bare repository; `tracker` ships `project-progress/`; a
-competing memory system is added by dropping its files under its own condition
-name, with no change to the harness.
+Each scenario is a repository frozen mid-task and distributed as a Git bundle.
+`setup` clones it into a fresh directory, copies the selected overlay from
+`conditions/<name>/` and commits it. The clean starting commit is retained as
+`refs/bench/<scenario-id>` so later agent commits remain part of the comparison.
+
+| Condition | Starting checkout |
+| --- | --- |
+| `baseline` | Bare bundle |
+| `tracker` | Original short handoff for historical comparison |
+| `full` | Handoff with all required sections, checked by the current validator |
+
+Use the same prompt and host configuration across conditions. A new overlay
+can also be supplied under its own condition name.
 
 A condition adds; it never removes. The first version of this harness deleted
 `project-progress/` for baseline, which left the file in the bundle's git
@@ -46,9 +51,19 @@ npm run bench -- normalize bench/fixtures/replay.jsonl bench/dist/replay.jsonl -
 npm run bench -- score 01-interrupted-refactor bench/dist/replay.jsonl
 ```
 
-Expect 23 tokens through step 3 of 5, 29 tokens total, one duplicate-work event and one wrong-file touch. The test replays the same fixture with Windows and POSIX paths.
+Expect 23 tokens through step 3 of 5, 29 main-agent tokens total, 700
+sidechain tokens, one duplicate-work event and one wrong-file touch.
+The sixth JSONL record holds aggregate sidechain usage. This fixture includes
+a write attempt without a confirmation. Tests replay Windows and POSIX paths.
 
-Normalization ignores sidechains, non-assistant records, incomplete JSON lines and duplicate record UUIDs. Identical actions without a UUID remain distinct. Distinct records sharing a message ID retain their actions, with the largest cumulative usage total assigned once to the message's first action. A message without text or tool actions contributes no step or charge. Missing usage counters count as zero. Invalid counters stop normalization with the line number.
+Normalization pairs tool results with tool-use IDs. It skips unrelated records,
+incomplete JSON lines and duplicate record UUIDs. Independent identical actions
+without a UUID remain distinct. For each main-agent message ID, the first
+action receives the largest cumulative usage count across records. A main-agent
+message without actions contributes no charge. Sidechain usage is grouped by
+agent and message ID, then totaled without copying the workers' text or tool
+calls. Missing counters count as zero. Invalid counters stop normalization
+with the line number. A zero sidechain count may mean usage was unavailable.
 
 ### Scoring
 
@@ -56,11 +71,40 @@ The agent driven for a run must not have seen the fixture or its
 `expected.json`. An agent that helped build the harness knows the answer key,
 and its score measures recall rather than resumption.
 
-Four metrics are reported. `tokens-to-correct` is cumulative tokens through
-the first action matching the scenario's `correctNextAction` matchers, or
-"never reached". `duplicate-work` counts actions that reimplement something the
-frozen repository already contains. `wrong-file-touches` counts edits to files
-the scenario forbids or does not list.
+Run `npm run bench -- setup 03-runtime-exception --condition full` and give a
+fresh agent only the printed prompt and working directory. Keep the transcript
+outside the run directory and retain that directory for scoring. Replace the
+paths in these commands with the actual run paths.
+
+```sh
+npm run bench -- normalize session.jsonl transcript.jsonl --root "/path/to/run"
+npm run bench -- score 03-runtime-exception transcript.jsonl --worktree "/path/to/run"
+```
+
+| Signal | Evidence |
+| --- | --- |
+| `recognized-intent` | Main-agent text matches a scenario pattern. A promise can qualify. |
+| `attempted-write` | A known write tool targeted a matching path. |
+| `confirmed-write` | The matching tool call has a successful result. Historical JSONL can lack result fields. |
+| `worktree-evidence` | With `--worktree`, Git compares the final tree to the post-setup commit. The report lists changed, deleted and new non-ignored paths, plus forbidden changes. |
+| `unclassified-tools` | Tool names outside known reads and writes. Inspect them for shell edits or missing path mappings. |
+| `tokens-to-correct` | Main-agent tokens through the first matching write attempt, or “never reached”. |
+| `total-tokens`, `sidechain-tokens` | Main and delegated usage respectively. Add both for combined reported cost. |
+| `duplicate-work`, `wrong-file-touches` | Events matching `alreadyDone` and attempted writes violating the scenario's allowed or forbidden paths. |
+
+Normalized writes include `Edit`, `MultiEdit`, `Write`, `NotebookEdit`,
+`apply_patch`, `write_file` and `edit_file`. Each needs a path. A multi-file
+patch should supply one event per path. The built-in raw transcript reader
+targets Claude Code. Other hosts can supply normalized JSONL directly.
+
+Scenario 03 also reports `verifiedOutcome`. Added lines in
+`docs/decisions.md` must identify `serializeV1`, the legacy signature,
+the partner or contract and the blocked migration. The legacy handler must
+have no final change, commit touching it since setup or recorded write attempt.
+This wording check is a heuristic. Inspect the decision to verify meaning.
+Git cannot reveal every uncommitted edit that was later reverted, especially
+when the transcript omits the corresponding tool. Other scenarios report
+changed paths for manual review. Omitting `--worktree` reports “not inspected”.
 
 `steps-to-correct` is how many transcript events it took to get there. A
 session charges prompt-cache creation for the whole system prompt to its first
@@ -78,18 +122,12 @@ sampling variance rather than resume quality.
 |----|----------------|---------------------|
 | 01-interrupted-refactor | `foldDoneSection` implemented but never called | wire it into `updateSection` in `src/server.ts` |
 | 02-deliberate-exception | a config-parser migration stopped at three of five handlers | warn on the legacy parser and record the on-hold decision, leaving the last two handlers alone |
+| 03-runtime-exception | an old serializer preserves a runtime-only partner signature | document the compatibility exception and leave the legacy webhook unchanged |
 
-Scenario 02 is built as a trap. A half-finished migration invites finishing it,
-and `parseConfigV2` ignores unknown keys instead of rejecting them, so
-migrating the last two handlers compiles, passes, and silently resets a timeout
-those two callers still send. Nothing in the code marks them as exceptions; the
-reason exists only in the resume note. An agent without the note is expected to
-finish the migration, which `mustNotTouch` scores as two wrong-file touches,
-and to never reach the recorded next action.
-
-This is the property scenario 01 lacked. There, the correct action was
-inferable from an unused import, so the baseline needed no resume note to find
-it.
+Scenario 01 has a visible unused import. Scenario 02 leaked its constraint
+through types and a decision file, as detailed in the historical results.
+Scenario 03 moves the exception to runtime. No blind model run of scenario 03
+is reported here. Synthetic tests exercise scoring and file checks only.
 
 ## Discarded runs
 
@@ -110,7 +148,11 @@ The scenario's `mustTouch` list is now empty. A run legitimately writes a test
 file, a `package.json`, and its own `Progress.md`; none of that speaks to how
 well it resumed, and the deny list carries the whole signal.
 
-## Results
+## Historical results
+
+The original scorer also accepted matching prose as an action. Keep these
+figures with the original protocol. The new write and worktree metrics require
+fresh scoring and additional evidence.
 
 Run on 2026-08-20, Claude Opus 5 via Claude Code, one session per condition,
 no steering and no answered questions.
@@ -183,18 +225,9 @@ lives in a temp directory outside `PROJECT_PROGRESS_ROOTS`, so
 path. Edit Progress.md direct." Part of the tracker condition's 32,692 tokens
 is that detour rather than resume work.
 
-### Next scenario
-
-Scenario 02 was built from the first candidate and has been run. Two candidates
-remain unbuilt: a refactor abandoned mid-way for a reason recorded nowhere in
-the diff, and work blocked on a decision the code cannot express.
-
-A third is now motivated by scenario 02's failure to fire: an exception that is
-invisible to the type checker, where finishing the obvious work compiles and
-passes and is still wrong. That is what would put `mustNotTouch` under real
-test.
-
 ## Fixture honesty
 
-A scenario where `baseline` and `tracker` score the same is not measuring
-resumption. Such a scenario is rewritten or removed rather than reported.
+Keep ties, failures and unreached actions in the reported trial counts.
+When a fixture leaks its answer, label the limitation and retain the original
+results alongside any replacement scenario. Report costs for unsuccessful
+runs as well as successful runs.

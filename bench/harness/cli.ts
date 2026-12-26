@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeSession } from "./normalize.js";
 import { loadScenario } from "./scenario.js";
-import { scoreTranscript } from "./score.js";
+import { inspectWorktree, scoreTranscript } from "./score.js";
 import { applyCondition, materialize } from "./setup.js";
 import { parseTranscript } from "./transcript.js";
 
@@ -15,9 +15,9 @@ const SCENARIOS_ROOT = path.resolve(HERE, "..", "..", "scenarios");
 function usage(): string {
   return [
     "Usage:",
-    "  npm run bench -- setup <scenario-id> [--condition tracker|baseline|<name>]",
+    "  npm run bench -- setup <scenario-id> [--condition tracker|baseline|full|<name>]",
     "  npm run bench -- normalize <session.jsonl> <transcript.jsonl> [--root <run-dir>]",
-    "  npm run bench -- score <scenario-id> <transcript.jsonl>",
+    "  npm run bench -- score <scenario-id> <transcript.jsonl> [--worktree <run-dir>]",
     ""
   ].join("\n");
 }
@@ -53,7 +53,7 @@ async function runSetup(argv: string[]): Promise<number> {
       "",
       "Run your agent in that directory with the prompt below, save a normalized",
       "JSONL transcript, then score it with:",
-      `  npm run bench -- score ${id} <transcript.jsonl>`,
+      `  npm run bench -- score ${id} <transcript.jsonl> --worktree "${target}"`,
       "",
       "--- prompt ---",
       readme,
@@ -94,6 +94,9 @@ async function runScore(argv: string[]): Promise<number> {
   const scenario = await loadScenario(SCENARIOS_ROOT, id);
   const events = parseTranscript(await fs.readFile(transcriptPath, "utf-8"));
   const score = scoreTranscript(events, scenario.expectations);
+  const worktree = flag(argv, "worktree", "");
+  if (argv.includes("--worktree") && !worktree) throw new Error("--worktree needs the setup directory.");
+  const effects = worktree ? inspectWorktree(worktree, scenario, events) : undefined;
 
   const tokens =
     score.tokensToCorrectNextAction === null
@@ -103,11 +106,17 @@ async function runScore(argv: string[]): Promise<number> {
   process.stdout.write(
     [
       `scenario:              ${id}`,
+      `recognized-intent:     ${score.recognizedIntent}`,
+      `attempted-write:       ${score.reachedCorrectAction}`,
+      `confirmed-write:       ${score.confirmedWrite}`,
+      `worktree-evidence:     ${effects ? JSON.stringify(effects) : "not inspected"}`,
+      `unclassified-tools:    ${score.unclassifiedTools.join(", ") || "none"}`,
       `tokens-to-correct:     ${tokens}`,
       `steps-to-correct:      ${score.stepsToCorrectNextAction ?? "never reached"} of ${score.totalSteps}`,
       `duplicate-work:        ${score.duplicateWorkCount}`,
       `wrong-file-touches:    ${score.wrongFileTouches}`,
       `total-tokens:          ${score.totalTokens}`,
+      `sidechain-tokens:      ${score.sidechainTokens}`,
       ""
     ].join("\n")
   );

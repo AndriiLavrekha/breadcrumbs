@@ -168,7 +168,7 @@ describe("compactTasks", () => {
   });
 
   it("moves finished blocks beyond the newest 3", () => {
-    const finished = Array.from({ length: 5 }, (_, i) => `## Checkpoint ${i}\n\nprose ${i}\n`);
+    const finished = Array.from({ length: 5 }, (_, i) => `## Checkpoint ${i}\n\n- [x] done ${i}\n`);
     const input = `# Tasks\n\n## Active\n\n- [ ] open\n\n${finished.join("\n")}`;
     const result = compactTasks(input);
     expect(result.moved.map((block) => block.split("\n")[0])).toEqual(["## Checkpoint 0", "## Checkpoint 1"]);
@@ -247,7 +247,7 @@ describe("planCompaction", () => {
       ["Decisions.md", "# Decisions\n\nUse \u00e2\u20ac\u201d dashes.\n"],
       ["Open Questions.md", "# Open Questions\n"]
     ]);
-    const plan = planCompaction(files, "2026-10-20");
+    const plan = planCompaction(files, "2026-10-20", true);
     expect([...plan.outputs.keys()]).toEqual(["Progress.md", "Decisions.md"]);
     expect(plan.outputs.get("Decisions.md")).toBe("# Decisions\n\nUse — dashes.\n");
     expect(plan.moved.get("Progress.md")).toEqual(["## Historical"]);
@@ -323,6 +323,16 @@ describe("compactProject", () => {
       });
     }
   }
+
+  it("repairs text only on explicit request and preserves the original through ordinary archival", async () => {
+    const text = "# Decisions\n\nUse \u00e2\u20ac\u201d dashes.\n";
+    const root = await project({ "Progress.md": progress("\n## Historical\n\nold\n"), "Decisions.md": text });
+    await compactProject({ targetDir: root, write: true });
+    expect(await read(root, "Decisions.md")).toBe(text);
+    expect(parseArgs(["compact", "--repair-encoding"])).toMatchObject({ repairEncoding: true });
+    await compactProject({ targetDir: root, write: true, repairEncoding: true });
+    expect(await read(root, "Decisions.md")).toBe("# Decisions\n\nUse — dashes.\n");
+  });
 
   it("parses --write", () => {
     expect(parseArgs(["compact", "dir", "--write"])).toMatchObject({ command: "compact", targetDir: "dir", write: true });

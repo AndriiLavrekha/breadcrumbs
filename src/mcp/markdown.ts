@@ -1,4 +1,5 @@
 import path from "node:path";
+import { GATE_KEYS } from "../hook/schema.js";
 import type { ProjectStatus, ProjectSummary, Sensitivity } from "./schema.js";
 
 type FrontmatterScalar = string | boolean | number;
@@ -39,7 +40,17 @@ export function parseFrontmatter(markdown: string): Record<string, FrontmatterSc
 
     const key = line.slice(0, separator).trim();
     if (key === "") continue;
-    frontmatter[key] = parseScalar(line.slice(separator + 1));
+    const value = line.slice(separator + 1).trim();
+    if (key === "project" && value.startsWith('"') && value.endsWith('"')) {
+      try {
+        frontmatter[key] = JSON.parse(value);
+        continue;
+      } catch {
+        // Keep support for older notes with unescaped Windows backslashes.
+      }
+    }
+    const scalar = parseScalar(value);
+    frontmatter[key] = key === "project" && typeof scalar !== "string" ? value : scalar;
   }
 
   return frontmatter;
@@ -142,9 +153,15 @@ export function listSections(markdown: string): string[] {
   return sectionMatches(markdown).map((match) => match.title);
 }
 
+// Full reads, conflicts and mutations must keep indentation, line endings and
+// blank lines inside evidence. Only compact summaries may normalize prose.
+export function sectionContent(markdown: string, title: string): string | undefined {
+  const match = sectionMatches(markdown).find(section => section.title === title);
+  return match && markdown.slice(match.bodyStart, match.end).replace(/^[\r\n]+|[\r\n]+$/g, "");
+}
+
 export function extractSection(markdown: string, title: string): string {
-  const match = sectionMatches(markdown).find((section) => section.title === title);
-  return match ? compactSection(markdown.slice(match.bodyStart, match.end)) : "";
+  return compactSection(sectionContent(markdown, title) ?? "");
 }
 
 function stringValue(value: FrontmatterScalar | undefined): string {
@@ -195,7 +212,7 @@ export function renderLastRuntime(
   if (!triggered) return "";
   const parts: string[] = [];
   for (const [label, key] of RUNTIME_PARTS) {
-    const known = isKnownRuntimeValue(frontmatter[key]);
+    const known = isKnownRuntimeValue(key === "updated" ? frontmatter.runtime_updated ?? frontmatter.updated : frontmatter[key]);
     if (known) parts.push(`${label} ${displayRuntimeValue(known)}`);
   }
   return `Last runtime: ${parts.join(" · ")}`;
@@ -203,8 +220,12 @@ export function renderLastRuntime(
 
 export function parseProjectSummary(markdown: string, progressPath = ""): ProjectSummary {
   const frontmatter = parseFrontmatter(markdown);
+  const gates = GATE_KEYS.filter(key => frontmatter[key] !== undefined);
 
   return {
+    ...(gates.length && { gates: Object.fromEntries(gates.map(key => [key.slice(5), String(frontmatter[key])])) }),
+    ...(frontmatter.handoff && { handoff: String(frontmatter.handoff) }),
+    ...("index_progress" in frontmatter && { indexProgress: frontmatter.index_progress === true }),
     progressPath,
     project: stringValue(frontmatter.project),
     status: stringValue(frontmatter.status || "active") as ProjectStatus,

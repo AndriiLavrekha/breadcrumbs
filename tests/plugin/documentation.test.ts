@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { helpText, parseArgs } from "../../src/cli.js";
+import { parseWorkflow } from "../../src/workflow-cli.js";
 import { toolDefinitions } from "../../src/mcp/server.js";
 
 const readme = readFileSync("README.md", "utf8");
@@ -8,6 +9,14 @@ const manual = readFileSync("MANUAL_TESTING.md", "utf8");
 const providerRows = manual.split(/\r?\n/).filter((line) => line.startsWith("| "));
 
 describe("release documentation", () => {
+  it("keeps repository-only links out of the shipped guides", () => {
+    for (const file of ["README.md", "MANUAL_TESTING.md", "TESTING.md", "RELEASE_CHECKLIST.md"]) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\]\((AGENTS\.md|tests\/|docs\/)/);
+    }
+    const glossary = readFileSync("docs/glossary.md", "utf8");
+    expect(glossary).toContain("Grok Build");
+  });
+
   it("leads with the scoped npm command and keeps the GitHub fallback", () => {
     const command = "npx @andriilavrekha/breadcrumbs install";
     const pkg = JSON.parse(readFileSync("package.json", "utf8"));
@@ -16,6 +25,18 @@ describe("release documentation", () => {
     expect(readme.split(/\r?\n/)).toContain(command);
     expect(readme.indexOf(command)).toBeLessThan(readme.indexOf("npx --yes --allow-remote=root"));
     expect(readme.split(/\r?\n/)).toContain("npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install");
+  });
+
+  it("distinguishes candidate installation from stable defaults", () => {
+    const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+    if (!version.includes("-")) return;
+    expect(readme).toContain(`npx @andriilavrekha/breadcrumbs@${version} install`);
+    expect(readme).toContain("breadcrumbs.git#stable");
+    expect(readme).toContain("breadcrumbs --ref stable");
+    expect(readme).not.toContain(`badge/version-${version}`);
+    const notes = readFileSync(`RELEASE_NOTES_v${version}.md`, "utf8");
+    expect(notes).toContain(`andriilavrekha-breadcrumbs-${version}.tgz`);
+    expect(notes).toContain("SHA256SUMS");
   });
 
   it("pins README and testing install commands to the packaged version", () => {
@@ -88,7 +109,7 @@ describe("release documentation", () => {
         const args = expanded.match(/"[^"]*"|\S+/g)!;
         const command = args[0] === "state" ? args.slice(0, 2).join(" ") : args[0];
         expect(commands, file + " " + example).toContain(command);
-        expect(() => parseArgs(args), file + " " + example).not.toThrow();
+        expect(() => parseWorkflow(args) ?? parseArgs(args), file + " " + example).not.toThrow();
       }
     }
   });

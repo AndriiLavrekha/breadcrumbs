@@ -47,6 +47,7 @@ try {
 }
 catch (error) {
     console.error("Breadcrumbs launcher: " + (error instanceof Error ? error.message : String(error)));
+    console.error("For a damaged runtime, run npx @andriilavrekha/breadcrumbs@<active-version> repair from a separate trusted copy. For a missing installation:");
     console.error("npx @andriilavrekha/breadcrumbs install");
     console.error("GitHub fallback:");
     console.error("npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install");

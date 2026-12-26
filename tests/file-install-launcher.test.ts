@@ -156,6 +156,22 @@ describe("managed launcher", () => {
     expect(await fs.readdir(homeDir)).toEqual([".mcp.json"]);
   });
 
+  it.each(["0.10.0", "0.11.0"])("keeps bootstrap instructions manageable by the retained %s launcher", async active => {
+    const root = path.join(homeDir, ".breadcrumbs");
+    const paths = homePaths(root);
+    await writeInstallState(root, { schema: 1, active, operationId: "test", integrations: [] });
+    const source = path.join(paths.release(active), "skills/breadcrumbs/SKILL.md");
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "old skill");
+    const expected = bootstrap.replaceAll("npx --allow-remote=root --package=" + release + " breadcrumbs",
+      'node "' + paths.launcher + '"');
+    const instructions = path.join(homeDir, ".codex/AGENTS.md");
+    for (let pass = 0; pass < 2; pass++) {
+      await installAgent({ agent: "codex", homeDir });
+      expect(await fs.readFile(instructions, "utf8")).toEqual(expected);
+    }
+  });
+
   it.each(["claude", "hermes"] as const)("rejects an npx spec as the %s launcher before writes", async (agent) => {
     const commandRunner = vi.fn();
     await expect(installAgent({ homeDir, agent, launcher: PACKAGE_SPEC, commandRunner })).rejects.toThrow(/launcher/);
@@ -227,7 +243,7 @@ describe("managed launcher", () => {
         return { stdout: calls.length === 3 ? "NAME STATUS\nbreadcrumbs enabled\n" : "No MCP servers configured.\n", stderr: "" };
       }
     });
-    expect(calls[1]).toEqual(["mcp", "add", "breadcrumbs", "--command", "node",
+    expect(calls[1]).toEqual(["mcp", "add", "breadcrumbs", "--command", process.execPath,
       "--env", `PROJECT_PROGRESS_ROOTS=${roots}`, "--args", launcher, "mcp"]);
   });
 });

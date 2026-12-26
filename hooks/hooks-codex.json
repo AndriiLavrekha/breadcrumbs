@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" session-start"
+            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" session-start --provider codex"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" user-prompt-submit"
+            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" user-prompt-submit --provider codex"
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-commit"
+            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-commit --provider codex"
           }
         ]
       },
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-edit"
+            "command": "node \"${PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-edit --provider codex"
           }
         ]
       }

@@ -2,41 +2,57 @@
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseProjectSummary } from "./mcp/markdown.js";
+import { validateProgressFile } from "./hook/validator.js";
 import { enqueueWrite, pathExists, readUtf8 } from "./fs-util.js";
 import { rootsFromEnv } from "./mcp/discovery.js";
 import { indexDir, isUnderRoots, upsertIndexedProject } from "./mcp/index.js";
 import { main as runMcpServer } from "./mcp/server.js";
-import { writeCompaction } from "./compact-write.js";
+import { writeCompaction, withProgressWrite } from "./compact-write.js";
 import { planCompaction, readProgressFiles } from "./compact.js";
 import { ProgressConflictError, todayIso } from "./mcp/writer.js";
 import { PACKAGE_ROOT, PACKAGE_VERSION } from "./package.js";
 import { defaultCommandRunner, hermesChecks, hermesStatus, installHermes, uninstallHermes } from "./hermes.js";
 import { sha256 } from "./hash.js";
 import { detectHosts, findOnPath, labels, pickHosts, planInstall, renderPlan } from "./install-plan.js";
-import { AGENTS, enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState } from "./install-home.js";
-import { ensureInstalled, SHIM_NAMES, verifyRelease } from "./install-release.js";
-import { changeManagedFiles, fileProviderStatus, providerFiles, requireLauncher } from "./file-install.js";
-import { listProjectTrackingStates, resetProjectTrackingState, setProjectTrackingState } from "./project-state.js";
+import { AGENTS, claudeConfig, enroll, homePaths, profileId, readInstallState, resolveInstallHome, writeInstallState } from "./install-home.js";
+import { ensureInstalled, maintainRelease, probeRuntime, SHIM_NAMES, verifyRelease } from "./install-release.js";
+import { runWorkflow } from "./workflow-cli.js";
+import { changeManagedFiles, fileProviderStatus, legacyBootstrapNotice, managedBootstrapMatches, managedMcpMatches, providerFiles, requireLauncher } from "./file-install.js";
+import { listProjectTrackingStates, readProjectTrackingState, resetProjectTrackingState, setProjectTrackingState } from "./project-state.js";
 const TEMPLATE_DIR = path.join(PACKAGE_ROOT, "templates", "project-progress");
 export { defaultCommandRunner };
 export function helpText() {
     return `Breadcrumbs
 
 Usage:
-  breadcrumbs install [--all | -g claude|codex|agy|grok|hermes] [--roots <paths>] [--verify]
+  breadcrumbs install [--all | -g claude|codex|agy|grok|hermes] [--roots <paths>] [--verify | --dry-run]
   breadcrumbs install-mcp [--all | -g claude|codex] [--roots <paths>] [--local] [--verify]
   breadcrumbs install-mcp -g agy|grok [--roots <paths>] [--verify]
   breadcrumbs install-mcp -g hermes [--roots <paths>] [--verify]
-  breadcrumbs doctor [-g claude|codex|agy|grok|hermes] [--json]
+  breadcrumbs doctor [-g claude|codex|agy|grok|hermes] [--probe] [--json]
+  breadcrumbs repair [--dry-run]
+  breadcrumbs update [--check | --dry-run]
+  breadcrumbs rollback [--dry-run]
   breadcrumbs uninstall [-g claude|codex|agy|grok|hermes]
   breadcrumbs uninstall [-g claude|codex] --scope project
   breadcrumbs status [-g claude|codex|agy|grok|hermes]
   breadcrumbs state list
+  breadcrumbs state get [directory] [--json]
   breadcrumbs state set [directory] --state opted-in|opted-out|initialized|unknown
   breadcrumbs state reset [directory]
   breadcrumbs init [directory] [--project <name>] [--force]
-  breadcrumbs compact [directory] [--write]
+  breadcrumbs compact [directory] [--write] [--repair-encoding]
+  breadcrumbs resume [directory] [--section <name> | --share] [--json]
+  breadcrumbs check [directory] [--json]
+  breadcrumbs search [directory] --query <text> [--archive] [--json]
+  breadcrumbs projects [--inbox blocked|failed|review|stale] [--status <state>] [--limit <1-50>] [--cursor <cursor>] [--json]
+  breadcrumbs forget [directory] [--json]
+  breadcrumbs tasks [directory] [--ready] [--json]
+  breadcrumbs task add [directory] --id <id> --title <title> [--after <ids>] [--until <condition>] [--link <url>]
+  breadcrumbs task claim|release|finish [directory] --id <id> --owner <name>
+  breadcrumbs task unblock [directory] --id <id>
+  breadcrumbs task report [directory] --id <id> --owner <name> --result <summary> [--files <paths>] [--checks <checks>] [--decision <note>]
+  breadcrumbs transfer [directory] --from <source> --section <name> [--write --revision <hash> --source-revision <hash>] [--json]
   breadcrumbs mcp
   breadcrumbs help
 
@@ -65,11 +81,16 @@ function inferProjectName(targetRoot) {
     return name || "Project";
 }
 function replaceTemplateValues(markdown, options) {
-    return markdown.replace(/Example Project|C:\/path\/to\/project|2026-06-26/g, (placeholder) => {
-        if (placeholder === "Example Project")
-            return options.projectName;
+    return markdown.replace(/Example Project|C:\/path\/to\/project|2026-06-26/g, (placeholder, offset) => {
+        if (placeholder === "Example Project") {
+            const name = options.projectName;
+            if (markdown.slice(0, offset).endsWith("project: ") &&
+                (name.trim() !== name || /^['"]|: | #/.test(name)))
+                return JSON.stringify(name);
+            return name;
+        }
         if (placeholder === "C:/path/to/project")
-            return options.targetRoot.replace(/\\/g, "/");
+            return ".";
         return options.today;
     });
 }
@@ -84,6 +105,9 @@ export async function initProject(options = {}) {
     if (/[\r\n]/.test(targetRoot))
         throw new Error("Project path cannot contain line breaks.");
     await fs.mkdir(targetProgressDir, { recursive: true });
+    return withProgressWrite(path.join(targetProgressDir, "Progress.md"), () => createNotes(targetProgressDir, projectName, today, options.force));
+}
+async function createNotes(targetProgressDir, projectName, today, force) {
     const entries = await fs.readdir(TEMPLATE_DIR, { withFileTypes: true });
     const createdFiles = [];
     for (const entry of entries) {
@@ -93,30 +117,35 @@ export async function initProject(options = {}) {
         const targetPath = path.join(targetProgressDir, entry.name);
         const source = await fs.readFile(sourcePath, "utf-8");
         try {
-            await fs.writeFile(targetPath, replaceTemplateValues(source, { projectName, targetRoot, today }), {
-                flag: options.force ? "w" : "wx"
+            await fs.writeFile(targetPath, replaceTemplateValues(source, { projectName, today }), {
+                flag: force ? "w" : "wx"
             });
         }
         catch (error) {
-            if (!options.force && error.code === "EEXIST")
+            if (!force && error.code === "EEXIST")
                 continue;
             throw error;
         }
         createdFiles.push(targetPath);
-    }
-    if (createdFiles.length === 0 && !options.force) {
-        throw new Error(`project-progress already exists at ${targetProgressDir}. Use --force to overwrite template files.`);
     }
     return { targetProgressDir, createdFiles };
 }
 export async function initProjectAndIndex(options = {}) {
     const result = await initProject(options);
     const progressPath = path.join(result.targetProgressDir, "Progress.md");
-    const markdown = await fs.readFile(progressPath, "utf-8");
-    await upsertIndexedProject(parseProjectSummary(markdown, progressPath), { homeDir: options.homeDir });
-    await setProjectTrackingState(path.resolve(options.cwd ?? process.cwd(), options.targetDir ?? "."), "initialized", {
-        homeDir: options.homeDir
-    });
+    let step = "validation";
+    try {
+        const errors = await validateProgressFile(progressPath);
+        if (errors.length)
+            throw new Error(errors.join(". "));
+        step = "index";
+        await upsertIndexedProject(progressPath, { homeDir: options.homeDir });
+        step = "preferences";
+        await setProjectTrackingState(path.dirname(result.targetProgressDir), "initialized", { homeDir: options.homeDir });
+    }
+    catch (error) {
+        throw new Error(`Notes are in ${result.targetProgressDir}. Registration failed during ${step}. Retry init without --force after resolving the error. ${String(error)}`);
+    }
     return result;
 }
 function normalizeRoots(options) {
@@ -141,10 +170,11 @@ export async function installAgent(options = {}) {
         throw new Error("Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported.");
     }
     if (options.scope !== "project" && options.launcher === undefined) {
+        profileId(agent, homeDirectory(options));
         const root = path.resolve(resolveInstallHome(options));
         const { activeVersion } = await ensureInstalled({ root });
         const paths = homePaths(root);
-        options = { ...options, launcher: paths.launcher, skillSource: options.skillSource ?? paths.release(activeVersion) };
+        options = { ...options, launcher: paths.launcher, activeVersion, skillSource: options.skillSource ?? paths.release(activeVersion) };
     }
     const writtenFiles = agent === "hermes"
         ? await installHermes(options, roots, requireLauncher(options.launcher))
@@ -232,6 +262,8 @@ export async function installSelected(options) {
     const root = path.resolve(resolveInstallHome(options));
     const paths = homePaths(root);
     const agent = options.agent ?? (options.interactive || options.all ? undefined : "claude");
+    if (agent)
+        profileId(agent, homeDir);
     const detections = agent === "hermes"
         ? [{ host: agent, detected: true, supported: true, managed: false }]
         : await detectHosts({ homeDir, commandRunner: options.commandRunner ?? defaultCommandRunner, hosts: agent && [agent] });
@@ -254,8 +286,28 @@ export async function installSelected(options) {
             return { rows, results };
         }
     }
-    else if (options.all) {
+    else if (options.all || options.dryRun) {
         console.log(renderPlan(rows, root, paths.launcher));
+    }
+    if (!rows.some(row => row.selected)) {
+        console.log("No agents configured. No eligible agents were selected. Existing integrations were left unchanged.");
+        return { rows, results };
+    }
+    if (options.dryRun) {
+        for (const { host, index, selected } of rows) {
+            if (!selected)
+                continue;
+            if (host === "hermes" || detections[index - 1].native) {
+                console.log(`${labels[host]} profile: ${profileId(host, homeDir)}`);
+                continue;
+            }
+            const { bootstrap, mcpConfig, skill } = providerFiles(host, homeDir, {});
+            for (const file of [!options.mcpOnly && bootstrap, !options.mcpOnly && host !== "claude" && skill, mcpConfig]) {
+                if (file)
+                    console.log(file);
+            }
+        }
+        return { rows, results };
     }
     const { activeVersion } = await ensureInstalled({ root });
     if (activeVersion !== PACKAGE_VERSION)
@@ -276,16 +328,18 @@ export async function installSelected(options) {
                 continue;
             }
             const result = await installAgent({
-                ...options, agent: host, homeDir, launcher: paths.launcher, skillSource: paths.release(activeVersion)
+                ...options, agent: host, homeDir, launcher: paths.launcher, activeVersion, skillSource: paths.release(activeVersion)
             });
             const components = options.mcpOnly ? ["mcp"]
                 : host === "hermes" || host === "agy" ? ["skill", "mcp"]
                     : host === "claude" ? ["bootstrap", "mcp"] : ["bootstrap", "mcp", "skill"];
-            const digest = host !== "hermes" && components.includes("skill")
-                ? sha256(await readUtf8(providerFiles(host, homeDir, {}).skill)) : undefined;
+            const digest = components.includes("skill") ? sha256(await readUtf8(host === "hermes"
+                ? path.join(paths.release(activeVersion), "skills/breadcrumbs/SKILL.md")
+                : providerFiles(host, homeDir, {}).skill)) : undefined;
             for (const component of components) {
                 additions.push({
                     host, profile, scope: "user", component, owner: host === "hermes" ? "host-registration" : "managed-file",
+                    claudeConfig: claudeConfig(host),
                     ...(component === "skill" && digest && { digest })
                 });
             }
@@ -298,6 +352,9 @@ export async function installSelected(options) {
         }
     }
     if (additions.length) {
+        const notice = legacyBootstrapNotice(activeVersion);
+        if (notice && additions.some(entry => entry.component === "bootstrap"))
+            console.log(notice);
         await enqueueWrite(paths.state, async () => {
             const current = await readInstallState(root);
             if (current.kind === "unreadable")
@@ -328,24 +385,28 @@ async function removeEnrollments(host, nativeOnly = false) {
         if (current.kind !== "ok")
             return;
         const state = current.state;
-        const integrations = state.integrations.filter(entry => entry.host !== host || entry.profile !== profile || (nativeOnly && entry.component !== "plugin"));
+        const integrations = state.integrations.filter(entry => entry.host !== host || entry.profile !== profile ||
+            (entry.component !== "plugin" && (nativeOnly || entry.claudeConfig !== claudeConfig(host))));
         if (integrations.length !== state.integrations.length)
             await writeInstallState(root, { ...state, integrations });
     });
 }
-async function checkLauncher(options) {
+async function checkLauncher(options, required = false) {
     const root = path.resolve(resolveInstallHome(options));
     const paths = homePaths(root);
     const name = "launcher";
     const current = await readInstallState(root);
     if (current.kind === "missing")
-        return { name, ok: true, message: "Breadcrumbs home is not installed" };
+        return { name, ok: !required, message: "Breadcrumbs home is not installed" };
     if (current.kind === "unreadable")
         return { name, ok: false, message: current.reason };
     try {
         if (!(await fs.lstat(paths.launcher)).isFile())
             throw new Error("Invalid launcher: " + paths.launcher);
         await verifyRelease(paths.release(current.state.active), current.state.active);
+        if (await readUtf8(paths.launcher) !== await readUtf8(path.join(paths.release(current.state.active), "dist/src/launcher.js"))) {
+            throw new Error("Launcher differs from the active release. Run repair.");
+        }
         return { name, ok: true, message: `Breadcrumbs ${current.state.active} is installed` };
     }
     catch (error) {
@@ -403,13 +464,36 @@ function checkRoots(progressPath, projectInitialized) {
     }
     return { name: "roots", ok: true, message: `PROJECT_PROGRESS_ROOTS=${list}` };
 }
+async function rehearseHandoff(agent, launcher, version) {
+    const name = agent === "hermes" ? "handoff-rehearsal" : "mcp-connection";
+    try {
+        await probeRuntime(launcher, version, true);
+        return { name, ok: true, message: `Verified ${launcher} and six MCP tools. Offline handoff rejected a stale write and retained a failing test gate across processes. Restart ${labels[agent]} and confirm MCP connectivity in the host.` };
+    }
+    catch {
+        return { name, ok: false, message: "Offline handshake or handoff rehearsal failed. Check temporary folder access and use a runtime with revision support. Verify the installed files before repair." };
+    }
+}
 export async function runDoctor(options = {}) {
     const agent = options.agent ?? "claude";
-    const runtime = options.scope === "project" ? await checkNpx(options.commandRunner) : await checkLauncher(options);
+    const project = options.scope === "project";
+    const homeDir = homeDirectory(options);
+    const root = path.resolve(resolveInstallHome(options));
+    const current = project ? undefined : await readInstallState(root);
+    const enrollments = current?.kind === "ok" ? current.state.integrations.filter(e => e.host === agent && e.profile === profileId(agent, homeDir) && (e.component === "plugin" || e.claudeConfig === claudeConfig(agent))) : [];
+    const mcpOnly = project || (options.mcpOnly ?? (enrollments.length === 1 && enrollments[0].component === "mcp"));
+    const [detected] = !project && (agent === "claude" || agent === "codex") ? await detectHosts({
+        hosts: [agent], homeDir, commandRunner: options.commandRunner ?? defaultCommandRunner
+    }) : [];
+    if (detected?.error)
+        return { agent, ok: false, checks: [{ name: detected.native ? "plugin" : "config", ok: false, message: detected.error }] };
+    const runtime = project ? await checkNpx(options.commandRunner)
+        : detected?.native ? { name: "plugin", ok: true, message: `Registered and enabled ${labels[agent]} plugin ${detected.native.version ?? "(version unknown)"}. Local MCP runtime present. Check hook trust and connection in the host.` }
+            : await checkLauncher(options, agent !== "hermes" || enrollments.length > 0);
     if (agent === "hermes") {
         const projectPath = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
         const checks = [
-            ...await hermesChecks(options),
+            ...await hermesChecks({ ...options, mcpOnly }),
             runtime,
             await checkIndexWritable(options.homeDir),
             checkRoots(projectPath, await pathExists(projectPath)),
@@ -421,6 +505,12 @@ export async function runDoctor(options = {}) {
                     : "current project is not initialized; the agent should ask before initializing"
             }
         ];
+        if (options.probe) {
+            const managed = enrollments.some(e => e.owner === "host-registration" && e.component === "mcp");
+            checks.push(managed && runtime.ok && current?.kind === "ok"
+                ? await rehearseHandoff(agent, homePaths(root).launcher, current.state.active)
+                : { name: "handoff-rehearsal", ok: false, message: "Offline rehearsal requires a verified local runtime enrolled for this Hermes profile." });
+        }
         return {
             agent,
             ok: checks.every((check) => check.ok),
@@ -428,28 +518,27 @@ export async function runDoctor(options = {}) {
         };
     }
     const status = await readStatus(options);
-    const codexPlugin = agent === "codex" && options.scope !== "project" && await hasNativePlugin(agent, options);
-    const mcpOnly = options.mcpOnly || options.scope === "project";
-    const integrationChecks = codexPlugin ? [
-        { name: "plugin", ok: true, message: "Breadcrumbs plugin is registered in Codex" }
-    ] : [
+    const launcher = homePaths(root).launcher;
+    const managed = status.mcpConfigured && await managedMcpMatches(agent, status.files.mcpConfig, project, launcher);
+    const bootstrap = status.bootstrapInstalled && await managedBootstrapMatches(agent, status.files.bootstrap, launcher);
+    const integrationChecks = detected?.native && agent === "codex" ? [] : [
         ...(mcpOnly || agent === "agy" ? [] : [{
                 name: "bootstrap",
-                ok: status.bootstrapInstalled || status.pluginInstalled === true,
-                message: status.bootstrapInstalled
+                ok: bootstrap || status.pluginInstalled === true,
+                message: bootstrap
                     ? "bootstrap instructions are installed"
                     : status.pluginInstalled
                         ? "breadcrumbs plugin is installed (it provides the bootstrap via its SessionStart hook)"
-                        : "bootstrap instructions are missing"
+                        : "bootstrap instructions are missing or modified"
             }]),
         {
             name: "mcp",
-            ok: status.mcpConfigured || status.pluginInstalled === true,
-            message: status.mcpConfigured
-                ? "MCP config is installed"
+            ok: managed || status.pluginInstalled === true,
+            message: managed
+                ? "Managed MCP configuration matches the expected command"
                 : status.pluginInstalled
                     ? "breadcrumbs plugin is installed (it provides the MCP server)"
-                    : "MCP config is missing"
+                    : "MCP configuration is missing, incomplete or points to a different launcher"
         }
     ];
     const checks = [
@@ -465,11 +554,24 @@ export async function runDoctor(options = {}) {
                 : "current project is not initialized; the agent should ask before initializing"
         }
     ];
-    if (agent !== "claude" && !mcpOnly && !codexPlugin) {
+    if (!detected?.native && !project) {
+        const name = "mcp-connection";
+        if (options.probe && managed && runtime.ok && current?.kind === "ok") {
+            checks.push(await rehearseHandoff(agent, launcher, current.state.active));
+        }
+        else
+            checks.push({ name, ok: !options.probe, message: "Connection unverified. Run doctor --probe with a verified managed installation." });
+    }
+    else if (options.probe) {
+        checks.push({ name: "mcp-connection", ok: false, message: "Use the native or project host to verify this connection." });
+    }
+    if (agent !== "claude" && !mcpOnly && !detected?.native) {
+        const expected = enrollments.find(e => e.component === "skill")?.digest;
+        const valid = status.skillInstalled === true && (!expected || sha256(await readUtf8(status.files.skill)) === expected);
         checks.push({
             name: "skill",
-            ok: status.skillInstalled === true,
-            message: `${labels[agent]} skill is ${status.skillInstalled ? "installed" : "missing"}`
+            ok: valid,
+            message: `${labels[agent]} skill is ${valid ? "installed" : "missing or modified"}`
         });
     }
     return {
@@ -481,100 +583,94 @@ export async function runDoctor(options = {}) {
 export function parseArgs(argv) {
     const [command = "help", ...rest] = argv;
     const parsed = { command, force: false, verify: false };
+    const installFlags = ["--agent", "--scope", "--all", "--roots", "--verify", "--dry-run"];
+    const accepted = {
+        install: installFlags, "install-mcp": installFlags,
+        uninstall: ["--agent", "--scope"], status: ["--agent", "--scope"],
+        doctor: ["--agent", "--scope", "--json", "--probe"],
+        init: ["--project", "--force"], compact: ["--write", "--repair-encoding"],
+        state: ["--state", "--json"], repair: ["--dry-run"], update: ["--dry-run", "--check"], rollback: ["--dry-run"]
+    };
+    const seen = new Set();
     for (let index = 0; index < rest.length; index += 1) {
         const arg = rest[index];
-        if (arg === "--all" && (command === "install" || command === "install-mcp")) {
+        if (!arg.startsWith("-")) {
+            if (command === "state" && !parsed.stateCommand && arg.trim())
+                parsed.stateCommand = arg;
+            else if (parsed.targetDir === undefined && ["init", "compact", "state"].includes(command) && arg.trim()) {
+                parsed.targetDir = arg;
+            }
+            else {
+                throw new Error(`Unexpected argument: ${arg}. Select an agent with -g <agent>. See breadcrumbs help.`);
+            }
+            continue;
+        }
+        const option = arg === "-g" ? "--agent" : arg === "--local" ? "--scope" : arg.split("=")[0];
+        if (!Object.hasOwn(accepted, command) || !accepted[command].includes(option)) {
+            throw new Error(`Unexpected option ${arg} for ${command}. See breadcrumbs help.`);
+        }
+        if (seen.has(option))
+            throw new Error(`Specify ${option} only once. See breadcrumbs help.`);
+        seen.add(option);
+        if (["--agent", "--scope", "--state", "--roots", "--project"].includes(option)) {
+            const value = arg === "--local" ? "project" : arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : rest[++index];
+            if (!value?.trim() || value.startsWith("-") || /[\r\n\0]/.test(value))
+                throw new Error(`${option} requires a single-line value`);
+            if (option === "--agent") {
+                parsed.agent = AGENTS.find(host => host === value);
+                if (!parsed.agent)
+                    throw new Error("Agent selection requires claude, codex, agy, grok, or hermes");
+            }
+            else if (option === "--state") {
+                if (!isTrackingState(value))
+                    throw new Error("--state requires opted-in, opted-out, initialized, or unknown");
+                parsed.trackingState = value;
+            }
+            else if (option === "--scope") {
+                if (value !== "user" && value !== "project")
+                    throw new Error("--scope requires user or project");
+                parsed.scope = value;
+            }
+            else if (option === "--roots")
+                parsed.roots = value;
+            else
+                parsed.projectName = value;
+        }
+        else if (arg === "--dry-run")
+            parsed.dryRun = true;
+        else if (arg === "--check")
+            parsed.check = true;
+        else if (arg === "--probe")
+            parsed.probe = true;
+        else if (arg === "--all")
             parsed.all = true;
-        }
-        else if (arg === "--force") {
+        else if (arg === "--force")
             parsed.force = true;
-        }
-        else if (arg === "--verify") {
+        else if (arg === "--verify")
             parsed.verify = true;
-        }
-        else if (arg === "--write") {
+        else if (arg === "--write")
             parsed.write = true;
-        }
-        else if (arg === "--json") {
+        else if (arg === "--json")
             parsed.json = true;
-        }
-        else if (arg === "--local") {
-            parsed.scope = "project";
-        }
-        else if (arg === "--project") {
-            const value = rest[index + 1];
-            if (!value)
-                throw new Error("--project requires a value");
-            parsed.projectName = value;
-            index += 1;
-        }
-        else if (arg.startsWith("--project=")) {
-            parsed.projectName = arg.slice("--project=".length);
-        }
-        else if (arg === "-g" || arg === "--agent" || arg.startsWith("--agent=")) {
-            const value = arg.startsWith("--agent=") ? arg.slice("--agent=".length) : rest[++index];
-            parsed.agent = AGENTS.find(host => host === value);
-            if (!parsed.agent)
-                throw new Error("Agent selection requires claude, codex, agy, grok, or hermes");
-        }
-        else if (arg === "--roots") {
-            const value = rest[index + 1];
-            if (!value)
-                throw new Error("--roots requires a value");
-            parsed.roots = value;
-            index += 1;
-        }
-        else if (arg.startsWith("--roots=")) {
-            parsed.roots = arg.slice("--roots=".length);
-        }
-        else if (arg === "--scope") {
-            const value = rest[index + 1];
-            if (value !== "user" && value !== "project") {
-                throw new Error("--scope requires user or project");
-            }
-            parsed.scope = value;
-            index += 1;
-        }
-        else if (arg.startsWith("--scope=")) {
-            const value = arg.slice("--scope=".length);
-            if (value !== "user" && value !== "project") {
-                throw new Error("--scope requires user or project");
-            }
-            parsed.scope = value;
-        }
-        else if (arg === "--state") {
-            const value = rest[index + 1];
-            if (!isTrackingState(value))
-                throw new Error("--state requires opted-in, opted-out, initialized, or unknown");
-            parsed.trackingState = value;
-            index += 1;
-        }
-        else if (arg.startsWith("--state=")) {
-            const value = arg.slice("--state=".length);
-            if (!isTrackingState(value))
-                throw new Error("--state requires opted-in, opted-out, initialized, or unknown");
-            parsed.trackingState = value;
-        }
-        else if (parsed.command === "state" && !parsed.stateCommand) {
-            parsed.stateCommand = arg;
-        }
-        else if (arg.startsWith("-")) {
+        else if (arg === "--repair-encoding")
+            parsed.repairEncoding = true;
+        else
             throw new Error(`Unknown option: ${arg}`);
-        }
-        else if (!parsed.targetDir) {
-            parsed.targetDir = arg;
-        }
-        else {
-            throw new Error(`Unexpected argument: ${arg}`);
-        }
     }
     checkScope(parsed.agent, parsed.scope);
+    if (parsed.dryRun && (parsed.verify || parsed.check))
+        throw new Error("Do not combine --dry-run with --verify or --check.");
+    if (command === "state") {
+        const action = parsed.stateCommand ?? "list";
+        if (!["list", "get", "set", "reset"].includes(action) || (action === "list" && parsed.targetDir) ||
+            (action === "set") !== !!parsed.trackingState || (parsed.json && action !== "get")) {
+            throw new Error("Use state list, state get [directory] [--json], state set [directory] --state <value>, or state reset [directory].");
+        }
+    }
     if (parsed.all && (parsed.agent || parsed.scope === "project")) {
         throw new Error("--all cannot be combined with -g, --agent or project scope.");
     }
-    if (parsed.agent === "hermes" &&
-        parsed.scope === "project" &&
-        (parsed.command === "install" || parsed.command === "install-mcp" || parsed.command === "uninstall")) {
+    if (parsed.agent === "hermes" && parsed.scope === "project") {
         throw new Error("Hermes only supports profile-managed MCP; project-local MCP install and uninstall are not supported.");
     }
     return parsed;
@@ -619,7 +715,7 @@ export async function compactProject(options = {}) {
     if (!sources.has("Progress.md")) {
         throw new Error(`No project-progress/Progress.md under ${path.dirname(progressDir)}`);
     }
-    const plan = planCompaction(new Map([...sources].map(([name, source]) => [name, source.text])), options.date ?? new Date().toISOString().slice(0, 10));
+    const plan = planCompaction(new Map([...sources].map(([name, source]) => [name, source.text])), options.date ?? new Date().toISOString().slice(0, 10), options.repairEncoding);
     const report = {
         progressDir,
         written: false,
@@ -657,20 +753,32 @@ function formatKb(bytes) {
     return `${(bytes / 1024).toFixed(1)} KB`;
 }
 export async function runCli(argv = process.argv.slice(2)) {
+    const workflow = await runWorkflow(argv);
+    if (workflow !== undefined)
+        return workflow;
     const parsed = parseArgs(argv);
     if (parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") {
         console.log(helpText());
+        return 0;
+    }
+    if (parsed.command === "repair" || parsed.command === "update" || parsed.command === "rollback") {
+        const root = path.resolve(resolveInstallHome());
+        console.log(await maintainRelease(root, parsed.command, !!(parsed.dryRun || parsed.check)));
         return 0;
     }
     if (parsed.command === "install-mcp" || parsed.command === "install") {
         const mcpOnly = parsed.command === "install-mcp" || parsed.scope === "project";
         if (parsed.scope === "project") {
             const options = { agent: parsed.agent, scope: parsed.scope, mcpOnly };
+            if (parsed.dryRun) {
+                console.log(`Project MCP configuration: ${path.resolve(".mcp.json")}`);
+                return 0;
+            }
             printInstalled(await installAgent({ ...options, roots: parsed.roots }), mcpOnly);
             return parsed.verify ? printDoctor(await runDoctor(options)) : 0;
         }
         const { results } = await installSelected({
-            agent: parsed.agent, all: parsed.all, roots: parsed.roots, mcpOnly,
+            agent: parsed.agent, all: parsed.all, roots: parsed.roots, mcpOnly, dryRun: parsed.dryRun,
             interactive: !!(process.stdin.isTTY && process.stdout.isTTY && !parsed.agent && !parsed.all)
         });
         let failed = results.some(result => !result.ok);
@@ -683,7 +791,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         return failed ? 1 : 0;
     }
     if (parsed.command === "doctor") {
-        return printDoctor(await runDoctor({ agent: parsed.agent, scope: parsed.scope }), parsed.json);
+        return printDoctor(await runDoctor({ agent: parsed.agent, scope: parsed.scope, probe: parsed.probe }), parsed.json);
     }
     if (parsed.command === "uninstall") {
         const agent = parsed.agent ?? "claude";
@@ -724,8 +832,8 @@ export async function runCli(argv = process.argv.slice(2)) {
             if (current.kind === "unreadable")
                 console.log(current.reason);
             if (current.kind === "ok") {
-                for (const { host, component, owner } of current.state.integrations) {
-                    console.log(`enrolled: ${host} ${component} ${owner}`);
+                for (const { host, component, owner, claudeConfig } of current.state.integrations) {
+                    console.log(`enrolled: ${host} ${component} ${owner}` + (claudeConfig ? " (CLAUDE_CONFIG_DIR)" : ""));
                 }
             }
         }
@@ -743,6 +851,11 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
     if (parsed.command === "state") {
         const subcommand = parsed.stateCommand ?? "list";
+        if (subcommand === "get") {
+            const entry = await readProjectTrackingState(targetForState(parsed));
+            console.log(parsed.json ? JSON.stringify(entry) : entry.state);
+            return 0;
+        }
         if (subcommand === "list") {
             const entries = await listStateEntries();
             if (entries.length === 0) {
@@ -778,11 +891,11 @@ export async function runCli(argv = process.argv.slice(2)) {
             projectName: parsed.projectName,
             force: parsed.force
         });
-        console.log(`Initialized ${result.targetProgressDir}`);
+        console.log(`${result.createdFiles.length ? "Initialized" : "Registered existing notes in"} ${result.targetProgressDir}`);
         return 0;
     }
     if (parsed.command === "compact") {
-        const report = await compactProject({ targetDir: parsed.targetDir, write: parsed.write });
+        const report = await compactProject({ targetDir: parsed.targetDir, write: parsed.write, repairEncoding: parsed.repairEncoding });
         const noBlocksMoved = report.folded === 0 && report.repaired.length === 0 && report.files.every((file) => file.moved.length === 0);
         console.log(report.written
             ? noBlocksMoved

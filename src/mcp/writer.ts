@@ -85,6 +85,23 @@ export function replaceSectionWithOperation(
   };
 }
 
+// Insert only the new lines. Re-serializing the whole section would also
+// alter old examples and subject the combined items to the input size limit.
+export function appendDone(markdown: string, content: string): string {
+  const done = sectionMatches(markdown).find(section => section.title === "Done");
+  if (!done) return replaceSection(markdown, "Done", content);
+  const error = validateSectionContent(content);
+  if (error) throw new Error(error);
+  if (hasUnclosedFence(markdown)) throw new Error("Close the unclosed code fence before appending.");
+  const eol = lineEnding(markdown);
+  const end = done.bodyStart + markdown.slice(done.bodyStart, done.end).replace(/[\r\n]+$/, "").length;
+  const before = markdown.slice(0, end);
+  const separator = before.endsWith("\n") ? "" : eol;
+  const tail = markdown.slice(end);
+  const suffix = tail.startsWith("\n") || tail.startsWith("\r\n") ? tail : tail ? eol + eol + tail : eol;
+  return before + separator + content.trim().replace(/\r?\n/g, eol) + suffix;
+}
+
 export function foldDoneSection(content: string): { kept: string; archived: string[] } {
   // A line-based fold must not split a fence and hide later sections.
   if (content.length <= FOLD_THRESHOLD || scanLines(content).some((line) => line.inFence)) {
@@ -103,8 +120,17 @@ export function foldDoneSection(content: string): { kept: string; archived: stri
     length += addedLength;
   }
 
-  const archived = lines.slice(0, lines.length - keptLines.length);
-  return { kept: keptLines.join("\n"), archived };
+  // Never start the live list with a detached continuation or nested child.
+  let split = lines.length - keptLines.length;
+  const item = /^(?:[-*+]|\d+[.)])\s+/;
+  if (lines.some(line => item.test(line))) {
+    while (split < lines.length && !item.test(lines[split])) split++;
+    if (split === lines.length) {
+      // The newest item alone may exceed the budget. Keep it whole.
+      do { split--; } while (split > 0 && !item.test(lines[split]));
+    }
+  }
+  return { kept: lines.slice(split).join("\n"), archived: lines.slice(0, split) };
 }
 
 export function appendToArchive(archiveMarkdown: string, items: string[]): string {

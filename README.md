@@ -13,6 +13,8 @@
 <a id="why"></a>
 <a id="features"></a>
 
+> **Release candidate 0.12.0-rc.1** adds guarded handoffs, local task claims and recovery checks. Stable remains 0.11.0. Use a fresh, isolated profile to test the candidate. Existing managed installations retain their active runtime. Once the candidate is published, use `npx @andriilavrekha/breadcrumbs@0.12.0-rc.1 install`. For a local archive and migration limits, see [candidate notes](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/RELEASE_NOTES_v0.12.0-rc.1.md).
+
 ## Quick start
 
 You’ll need [Node.js](https://nodejs.org/) with npm and at least one [supported agent](#supported-agents). We test with Node.js 22 and 24.
@@ -57,13 +59,26 @@ Open `project-progress/Progress.md` and fill in **Resume Snapshot**, **Next Acti
 
 To decline tracking, run `breadcrumbs state set . --state opted-out`. The preference is stored outside the repository. Use `breadcrumbs state reset .` to let the agent ask again.
 
+## Resume and coordinate work
+
+See the [workflow guide](WORKFLOWS.md) for cross-agent handoffs, task ownership, worktree transfers, privacy controls and recovery. These additions require a runtime that lists them in `breadcrumbs help`. A previously installed release may have fewer commands.
+
+```sh
+breadcrumbs resume .
+breadcrumbs check . --json
+breadcrumbs tasks --ready
+breadcrumbs projects --inbox review
+```
+
+Read the latest revision before saving a handoff. A failed check or an interrupted session is a reason to inspect the working tree first. When several agents work in one checkout, give each worker its own task and let one agent reconcile the final summary.
+
 ## Supported agents
 
 Each selected agent gets access to the same six tools through the Model Context Protocol (MCP). A **bootstrap** adds instructions to the agent's configuration. A **skill** explains how to maintain the handoff.
 
 | Agent | Selector | What the installer configures |
 | --- | --- | --- |
-| Claude Code | `claude` | Instructions in `~/.claude/CLAUDE.md` and MCP in `~/.claude.json` |
+| Claude Code | `claude` | Instructions in `~/.claude/CLAUDE.md` and MCP in `~/.claude.json` by default. [Check profile overrides](WORKFLOWS.md#check-setup-and-recover) |
 | Codex | `codex` | Instructions, skill and MCP under `~/.codex/` |
 | Gemini (agy) | `agy` | Antigravity CLI skill and MCP under `~/.gemini/` |
 | Grok Build | `grok` | Instructions, skill and MCP under `~/.grok/` |
@@ -162,7 +177,7 @@ Replace `codex` with your agent's [selector](#supported-agents). With no selecto
 | List tracking preferences | `breadcrumbs state list` |
 | See all commands | `breadcrumbs help` |
 
-Uninstalling an integration keeps the local runtime, project files, index and opt-out preferences. For a native plugin, `uninstall` ends coordination and leaves the plugin installed. Use the agent's plugin manager to remove it.
+Uninstalling an integration keeps the local runtime, project files, index and opt-out preferences. Hermes removal requires a verified matching profile and components. Ambiguous entries need manual review. For a native plugin, `uninstall` ends coordination and leaves the plugin installed. Use the agent's plugin manager to remove it.
 
 <details>
 <summary>Where files live and how offline startup works</summary>
@@ -185,7 +200,7 @@ breadcrumbs compact
 breadcrumbs compact --write
 ```
 
-Review the preview and back up your files before using `--write`. Compaction moves older Done entries, duplicate or unknown sections, older dated session logs and finished tasks into `Archive.md`. It keeps the newest 20 dated log entries, three finished task sections and ten checked tasks. It can repair garbled text and refuses invalid UTF-8.
+Review the preview and back up your files before using `--write`. Compaction moves older Done entries, duplicate or unknown sections, older dated session logs and finished tasks into `Archive.md`. It keeps the newest 20 dated log entries, three finished task sections and ten checked tasks. It refuses invalid UTF-8. Preview optional heuristic repairs with `breadcrumbs compact --repair-encoding`.
 
 If interrupted, rerun in the same project. Keep `.breadcrumbs-compact.json` until all moves have been reconciled. Back up the folder before resolving any manual edits.
 
@@ -205,10 +220,10 @@ A new managed installation defaults to the current directory. For native plugins
 
 | Tool | What it does |
 | --- | --- |
-| `list_projects` | List indexed projects, optionally filtered by status |
-| `refresh_projects` | Scan configured roots and report unreadable or skipped paths |
-| `read_project_progress` | Read the current handoff for one project |
-| `update_project_progress` | Replace or append a section of `Progress.md` |
+| `list_projects` | Page through indexed projects by status and inbox |
+| `refresh_projects` | Scan configured roots, recheck visibility of registered local notes and report unreadable paths |
+| `read_project_progress` | Read the live handoff, revision, checks and optional full section |
+| `update_project_progress` | Save one or several sections, runtime, status and gates together. Only Done supports guarded append |
 | `mark_project_status` | Update the status and last milestone |
 | `set_project_gates` | Record implementation, test, review and deployment results |
 
@@ -219,7 +234,7 @@ The index caches summaries in `~/.awesome-progress-tracker/projects.json`. A ref
 
 A partial scan, changed roots or a full scan older than 24 hours sets `refreshRecommended`. Check `diagnostics` for skipped paths. The index may retain their cached summaries.
 
-If a write returns `updated: true` with `indexError`, the edit is already saved. Check the index directory and run `refresh_projects`. If the result includes `unarchivedItems`, the full Done submission remains in the progress file. Fix the archive error before retrying.
+If a write returns `updated: true` with `indexError`, the edit is already saved. Check the index directory and run `refresh_projects`. If the result includes `unarchivedItems`, the full Done submission remains in the progress file. Repair the archive and compact the saved section. Do not append the same items again.
 
 </details>
 
@@ -230,7 +245,7 @@ If a write returns `updated: true` with `indexError`, the edit is already saved.
 
 Run the PATH command printed at installation and open a new terminal. If you prefer to skip PATH setup, use `npx @andriilavrekha/breadcrumbs` in place of `breadcrumbs`. To bypass an older installer, run `npx @andriilavrekha/breadcrumbs@latest install`.
 
-Reinstalling keeps the active local runtime. If `breadcrumbs status` still reports 0.10.0, use the newer installer to manage the new hosts, for example `npx @andriilavrekha/breadcrumbs@latest doctor -g grok`. Automatic runtime updates and rollback are still planned.
+Reinstalling keeps the active local runtime. If `breadcrumbs status` still reports 0.10.0, use the newer installer to manage the new hosts, for example `npx @andriilavrekha/breadcrumbs@latest doctor -g grok`. See [manual update, repair and rollback](WORKFLOWS.md#check-setup-and-recover) when running the new CLI.
 
 </details>
 
@@ -254,10 +269,10 @@ This command downloads the latest stable archive.
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
 ```
 
-To pin [v0.11.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.11.0), use its versioned archive instead.
+To test [v0.12.0-rc.1](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.12.0-rc.1) after prerelease publication, pin its versioned archive in an isolated profile.
 
 ```sh
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.11.0/andriilavrekha-breadcrumbs-0.11.0.tgz breadcrumbs install
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs install
 ```
 
 </details>
@@ -307,7 +322,7 @@ Removing a Claude marketplace can delete plugin data. Back up anything you need 
 
 ## Contributing
 
-See [repository and release instructions](AGENTS.md), [testing scenarios](TESTING.md), [manual release checks](MANUAL_TESTING.md) and the [agent self-test](agent-instructions/SELF-TEST.md).
+See [repository and release instructions](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md), [testing scenarios](TESTING.md), [manual release checks](MANUAL_TESTING.md) and the [agent self-test](agent-instructions/SELF-TEST.md).
 
 ## License
 

@@ -7,8 +7,9 @@ import { handlePreCommit, handlePreEdit, handleSessionStart, handleStop, handleU
 import { validateProgressFile } from "../../src/hook/validator.js";
 import { parseFrontmatter, parseProjectSummary } from "../../src/mcp/markdown.js";
 import { replaceFrontmatterValue } from "../../src/mcp/writer.js";
-import { readProjectIndex, upsertIndexedProject } from "../../src/mcp/index.js";
-import { readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
+import { indexJsonPath, indexMarkdownPath, readProjectIndex, upsertIndexedProject } from "../../src/mcp/index.js";
+import { sha256 } from "../../src/hash.js";
+import { normalizeProjectPath, readProjectTrackingState, setProjectTrackingState } from "../../src/project-state.js";
 
 async function withTrackerHome(run: (home: string) => Promise<void>): Promise<void> {
   const previous = process.env.AWESOME_PROGRESS_TRACKER_HOME;
@@ -65,6 +66,43 @@ async function writeProgress(dir: string, content: string): Promise<string> {
 }
 
 describe("cc-adapter session-start", () => {
+  it("shows a deliberate status exception alongside the outstanding warning", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(cwd, progressDoc({
+      status: "done", gate_tests: "failing", status_exception: "Failure is tracked separately."
+    }));
+    const context = (await handleSessionStart({ cwd })).stdout;
+    expect(context).toContain("Status exception: Failure is tracked separately.");
+    expect(context).toContain("tests is failing");
+  });
+
+  it("keeps the next action and risks but skips an unchanged acknowledged snapshot after compaction", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({ gate_tests: "failing" }, "Waiting for review."));
+    const event = { cwd, session_id: "compact-summary" };
+    await handleSessionStart(event);
+    await fs.writeFile(path.join(cwd, "app.txt"), "change");
+    await fs.appendFile(file, "\nCheckpoint recorded.\n");
+    expect((await handleStop(event)).code).toBe(0);
+    const context = (await handleSessionStart({ ...event, source: "compact" })).stdout;
+    expect(context).toContain("Wire the widget.");
+    expect(context).toContain("Waiting for review.");
+    expect(context).toContain("failing");
+    expect(context).not.toContain("Working on the widget.");
+    const changed = (await fs.readFile(file, "utf8")).replace("Working on the widget.", "Second snapshot.");
+    await fs.writeFile(file, changed);
+    expect((await handleSessionStart({ ...event, source: "compact" })).stdout).toContain("Second snapshot.");
+  });
+
+  it("suppresses untouched template prose without hiding the next step reminder", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(cwd, await fs.readFile("templates/project-progress/Progress.md", "utf8"));
+    const context = (await handleSessionStart({ cwd })).stdout;
+    expect(context).toContain("Template text remains");
+    expect(context).not.toContain("Replace this paragraph");
+    expect(context).not.toContain("Replace this sentence");
+  });
+
   it("uses a progress fixture the validator accepts", async () => {
     const dir = await makeRepo();
     const file = await writeProgress(dir, progressDoc({}));
@@ -112,6 +150,7 @@ describe("cc-adapter session-start", () => {
       expect(context).toContain("This project is not initialized with Breadcrumbs");
       expect(context).toContain("Do you want me to create `project-progress/` here?");
       expect(context).toContain("Do not ask for trivial one-off or read-only tasks");
+      expect(context).toMatch(/node "[^"]+cli\.js" state set/);
       await expect(fs.access(path.join(dir, "project-progress"))).rejects.toThrow();
     });
   });
@@ -367,6 +406,46 @@ describe("cc-adapter pre-commit guard", () => {
     await writeProgress(dir, progressDoc({ commit_progress: "false" }));
     const result = await handlePreCommit({ cwd: dir, tool_input: { command: "git add . && git commit -m x" } });
     expect(decision(result)).toBe("deny");
+  });
+
+  it("checks directory adds against the affected nested trackers before anything is staged", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(path.join(cwd, "local"), progressDoc({ sensitivity: "sensitive" }));
+    await writeProgress(path.join(cwd, "local-public"), progressDoc({}));
+    await fs.writeFile(path.join(cwd, "local", "app.ts"), "code");
+    const check = (args: string) => handlePreCommit({ cwd, tool_input: { command: `${args} && git commit -m work` } });
+    for (const add of ["git add local", "git add -- ./local/", "git -C local-public add ../local", "git add local-public local"]) {
+      expect(decision(await check(add)), add).toBe("deny");
+    }
+    for (const add of ["git add local-public", "git add local/app.ts", "git -C local-public add .", "git add local-public/project-progress"]) {
+      expect(decision(await check(add)), add).toBeUndefined();
+    }
+  });
+
+  it("checks tracked pathspecs relative to each Git target and ignores additions in other repositories", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(path.join(cwd, "Private Notes"), progressDoc({ commit_progress: "false" }));
+    await writeProgress(path.join(cwd, "public"), progressDoc({}));
+    await commitAll(cwd, "init");
+    await fs.appendFile(file, "\nChanged privately.\n");
+    const other = await makeRepo();
+    await writeProgress(other, progressDoc({}));
+    const check = (command: string) => handlePreCommit({ cwd, tool_input: { command } });
+    expect(decision(await check('git -C public commit -m work -- "../Private Notes"'))).toBe("deny");
+    expect(decision(await check("git -C public commit -m work -- ."))).toBeUndefined();
+    expect(decision(await check(`git -C "${other}" add -A && git commit -m work`))).toBeUndefined();
+  });
+
+  it("includes ignored private notes only when a matching add uses force", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(path.join(cwd, "local"), progressDoc({ commit_progress: "false" }));
+    await writeProgress(path.join(cwd, "public"), progressDoc({}));
+    await fs.writeFile(path.join(cwd, ".gitignore"), "**/project-progress/\n");
+    const check = (args: string) => handlePreCommit({ cwd, tool_input: { command: `git add ${args} && git commit -m work` } });
+    expect(decision(await check("-f local"))).toBe("deny");
+    expect(decision(await check("--force -- local/project-progress/Progress.md"))).toBe("deny");
+    expect(decision(await check("-f public"))).toBeUndefined();
+    expect(decision(await check("."))).toBeUndefined();
   });
 
   it("denies git commit with an explicit project-progress path", async () => {
@@ -634,13 +713,13 @@ describe("cc-adapter stop reminder", () => {
 // exported). Used only to let tests read/rewrite session state directly, to
 // simulate degraded states (e.g. a missing bodyHash) that the adapter itself
 // never produces through its public entry points.
-function sessionStatePathFor(sessionId: string): string {
-  const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+function sessionStatePathFor(cwd: string, sessionId: string): string {
+  const safe = sha256(JSON.stringify([normalizeProjectPath(cwd), sessionId]));
   return path.join(os.tmpdir(), "awesome-progress-tracker", "sessions", `${safe}.json`);
 }
 
-async function dropSessionBodyHash(sessionId: string): Promise<string> {
-  const statePath = sessionStatePathFor(sessionId);
+async function dropSessionBodyHash(cwd: string, sessionId: string): Promise<string> {
+  const statePath = sessionStatePathFor(cwd, sessionId);
   const state = JSON.parse(await fs.readFile(statePath, "utf-8")) as {
     startedAt?: string;
     bodyHash?: string;
@@ -1085,7 +1164,7 @@ describe("cc-adapter body-hash freshness", () => {
       const sessionId = `s-fallback-block-${Date.now()}`;
       await handleSessionStart({ cwd: dir, session_id: sessionId });
       await fs.writeFile(path.join(dir, "src.txt"), "work", "utf-8");
-      const startedAt = await dropSessionBodyHash(sessionId);
+      const startedAt = await dropSessionBodyHash(dir, sessionId);
 
       // Body genuinely unchanged; force mtime to predate session start so the
       // mtime fallback (not the hash path, which is now unavailable) is what
@@ -1109,7 +1188,7 @@ describe("cc-adapter body-hash freshness", () => {
       const sessionId = `s-fallback-allow-${Date.now()}`;
       await handleSessionStart({ cwd: dir, session_id: sessionId });
       await fs.writeFile(path.join(dir, "src.txt"), "work", "utf-8");
-      const startedAt = await dropSessionBodyHash(sessionId);
+      const startedAt = await dropSessionBodyHash(dir, sessionId);
 
       const current = await fs.readFile(file, "utf-8");
       await fs.writeFile(file, current.replace("Wire the widget.", "Ship the widget."), "utf-8");
@@ -1423,17 +1502,18 @@ describe("cc-adapter session handoff", () => {
     });
   });
 
-  it("restores clean for a project whose Progress.md has no handoff key", async () => {
+  it("restores the original bytes with absent handoff keys and CRLF", async () => {
     await withTrackerHome(async () => {
       const dir = await makeRepo();
-      const file = await writeProgress(dir, progressDoc({ project: "Handoff11" }));
+      const original = progressDoc({ project: "Handoff11" }).replace(/\n/g, "\r\n");
+      const file = await writeProgress(dir, original);
       await commitAll(dir, "init");
       const sessionId = `sess-eleven-${Date.now()}`;
       await handleSessionStart({ cwd: dir, session_id: sessionId });
 
       await handleStop({ cwd: dir, session_id: sessionId });
 
-      expect(parseFrontmatter(await fs.readFile(file, "utf-8")).handoff).toBe("clean");
+      expect(await fs.readFile(file, "utf-8")).toBe(original);
     });
   });
 
@@ -1523,8 +1603,8 @@ describe("cc-adapter session handoff", () => {
       await handleSessionStart({ cwd: bare, session_id: bareId });
       await handleSessionStart({ cwd: tracked, session_id: trackedId });
 
-      const bareState = JSON.parse(await fs.readFile(sessionStatePathFor(bareId), "utf-8"));
-      const trackedState = JSON.parse(await fs.readFile(sessionStatePathFor(trackedId), "utf-8"));
+      const bareState = JSON.parse(await fs.readFile(sessionStatePathFor(bare, bareId), "utf-8"));
+      const trackedState = JSON.parse(await fs.readFile(sessionStatePathFor(tracked, trackedId), "utf-8"));
       expect(bareState.treeAtStart).toBeUndefined();
       expect(bareState.reflogBytesAtStart).toBeUndefined();
       expect(trackedState.treeAtStart).toEqual(expect.any(String));
@@ -1714,6 +1794,336 @@ describe("cc-adapter session state cleanup", () => {
 });
 
 describe("cc-adapter session baseline", () => {
+  it("keeps resume context and exact note revisions during interrupted compaction", async () => {
+    const cwd = await makeRepo();
+    const original = progressDoc({});
+    const file = await writeProgress(cwd, original);
+    const receipt = path.join(path.dirname(file), ".breadcrumbs-compact.json");
+    const expected = JSON.stringify({ sources: { "Progress.md": { before: sha256(original) } } });
+    await fs.writeFile(receipt, expected);
+    const event = { cwd, session_id: "resume-compaction" };
+    const start = await handleSessionStart(event);
+    expect(start.stdout).toContain("Unfinished archive move");
+    expect(start.stdout).toContain("Wire the widget.");
+    expect(start.stdout).not.toContain("update Progress.md");
+    expect((await handlePreEdit(event)).stdout ?? "").not.toContain("update Progress.md");
+    expect(await fs.readFile(file, "utf-8")).toBe(original);
+    await handleUserPromptSubmit(event);
+    await fs.writeFile(path.join(cwd, "app.txt"), "work");
+    const result = await handleStop(event);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Unfinished archive move");
+    expect(await fs.readFile(file, "utf-8")).toBe(original);
+    expect(await fs.readFile(receipt, "utf-8")).toBe(expected);
+  });
+
+  it("does not solicit a fresh init while compaction recovery is pending", async () => {
+    const cwd = await makeRepo();
+    const dir = path.join(cwd, "project-progress");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, ".breadcrumbs-compact.json"), "{}");
+    for (const handler of [handleSessionStart, handleUserPromptSubmit]) {
+      const { stdout } = await handler({ cwd, session_id: "missing-during-recovery" });
+      expect(stdout).toContain("Unfinished archive move");
+      expect(stdout).not.toContain("Do you want me to create");
+    }
+  });
+
+  it.each(["read-only", "updated"])("preserves a pending receipt created mid-turn on %s Stop", async (turn) => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    const event = { cwd, session_id: "mid-turn" };
+    await handleSessionStart(event);
+    if (turn === "updated") {
+      await fs.writeFile(path.join(cwd, "app.txt"), "work");
+      await fs.appendFile(file, "\nRecorded.\n");
+    }
+    const original = await fs.readFile(file, "utf-8");
+    await fs.writeFile(path.join(path.dirname(file), ".breadcrumbs-compact.json"), "{}");
+    expect((await handleStop(event)).stdout).toContain("Unfinished archive move");
+    expect(await fs.readFile(file, "utf-8")).toBe(original);
+  });
+
+  it("keeps an unchanged marker byte-identical across compaction, repeated prompts and stale stops", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    const event = { cwd, session_id: "unchanged" };
+    await handleSessionStart(event);
+    const marked = await fs.readFile(file, "utf-8");
+    const past = new Date(Date.now() - 60_000);
+    await fs.utimes(file, past, past);
+    const mtime = (await fs.stat(file)).mtimeMs;
+    await handleSessionStart({ ...event, source: "compact" });
+    await handleUserPromptSubmit(event);
+    await fs.writeFile(path.join(cwd, "app.txt"), "work");
+    expect((await handleStop(event)).code).toBe(2);
+    expect(await fs.readFile(file, "utf-8")).toBe(marked);
+    expect((await fs.stat(file)).mtimeMs).toBe(mtime);
+  });
+
+  it("re-arms the interruption marker on the next prompt until a read-only turn restores it", async () => {
+    const { dir: cwd, file } = await startedRepoWithEdit("turn-two");
+    const event = { cwd, session_id: "turn-two" };
+    await handleStop(event);
+    const first = await fs.readFile(file, "utf-8");
+    expect(parseFrontmatter(first).handoff).toBe("clean");
+    expect(await handleUserPromptSubmit(event)).toEqual({ code: 0 });
+    expect(parseFrontmatter(await fs.readFile(file, "utf-8")).handoff).toBe("interrupted");
+    await handleStop(event);
+    expect(await fs.readFile(file, "utf-8")).toBe(first);
+  });
+
+  it("reports new validation issues after earlier ones during a notes-only session", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    await commitAll(cwd, "seed");
+    const event = { cwd, session_id: "new-finding" };
+    await handleSessionStart(event);
+    await fs.writeFile(file, (await fs.readFile(file, "utf-8")).replace("## Next Action", ""));
+    expect((await handleStop(event)).stdout).toContain("Missing required section: Next Action");
+    await fs.writeFile(file, (await fs.readFile(file, "utf-8")).replace("## Blockers", ""));
+    expect((await handleStop(event)).stdout).toContain("Missing required section: Blockers");
+    expect(await handleStop(event)).toEqual({ code: 0 });
+  });
+
+  it("does not adopt an unrelated parent tracker outside Git", async () => {
+    const outer = await fs.mkdtemp(path.join(os.tmpdir(), "pp-unrelated-"));
+    const file = await writeProgress(outer, progressDoc({}));
+    const cwd = path.join(outer, "scratch");
+    await fs.mkdir(cwd);
+    expect((await handleSessionStart({ cwd, session_id: "ordinary" })).stdout).toContain("not initialized");
+    expect(await fs.readFile(file, "utf-8")).toBe(progressDoc({}));
+  });
+
+  it("inspects sibling project policies when committing from the repository root", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(path.join(cwd, "public"), progressDoc({}));
+    await writeProgress(path.join(cwd, "local"), progressDoc({ sensitivity: "sensitive" }));
+    const event = { cwd, tool_input: { command: "git commit -m work" } };
+    execFileSync("git", ["add", "public"], { cwd, stdio: "ignore" });
+    expect(await handlePreCommit(event)).toEqual({ code: 0 });
+    execFileSync("git", ["add", "local"], { cwd, stdio: "ignore" });
+    expect((await handlePreCommit(event)).stdout).toContain("sensitivity: sensitive");
+  });
+
+  it("stays quiet until damaged preferences can be read", async () => {
+    await withTrackerHome(async (home) => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({}));
+      const event = { cwd, session_id: "damaged" };
+      await fs.writeFile(path.join(home, "project-state.json"), '{"schemaVersion": 99}');
+      expect(await handleSessionStart(event)).toEqual({ code: 0 });
+      expect(await fs.readFile(file, "utf-8")).toBe(progressDoc({}));
+    });
+  });
+
+  it("only credits a body edit to the work acknowledged at that stop", async () => {
+    const session_id = "ack";
+    const { dir: cwd, file } = await startedRepoWithEdit(session_id);
+    const event = { cwd, session_id };
+    expect(await handleStop(event)).toEqual({ code: 0 });
+    const saved = await fs.readFile(file, "utf-8");
+    expect(parseFrontmatter(saved).handoff).toBe("clean");
+    expect(await handleStop(event)).toEqual({ code: 0 });
+    expect(await fs.readFile(file, "utf-8")).toBe(saved);
+    await fs.appendFile(path.join(cwd, "src.txt"), " additional work");
+    await handleSessionStart({ ...event, source: "compact" });
+    expect((await handleStop(event)).code).toBe(2);
+    expect(parseFrontmatter(await fs.readFile(file, "utf-8")).handoff).toBe("interrupted");
+    await fs.appendFile(file, "\nRecorded second change.\n");
+    expect(await handleStop(event)).toEqual({ code: 0 });
+    await fs.appendFile(path.join(cwd, "src.txt"), " third change");
+    expect((await handleStop(event)).stdout).toContain("was not updated");
+  });
+
+  it("does not grant credit for a progress-only turn on the next code change", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    await commitAll(cwd, "seed");
+    const event = { cwd, session_id: "notes" };
+    await handleSessionStart(event);
+    await fs.appendFile(file, "\nChanged plan.\n");
+    expect(await handleStop(event)).toEqual({ code: 0 });
+    await fs.writeFile(path.join(cwd, "src.txt"), "work");
+    expect((await handleStop(event)).code).toBe(2);
+  });
+
+  it("does not credit a different session's note from before the next prompt", async () => {
+    const { dir: cwd, file } = await startedRepoWithEdit("lead");
+    const lead = { cwd, session_id: "lead" };
+    const worker = { cwd, session_id: "worker" };
+    expect(await handleStop(lead)).toEqual({ code: 0 });
+    await handleSessionStart(worker);
+    await fs.appendFile(file, "\nWorker changed the plan.\n");
+    expect(await handleStop(worker)).toEqual({ code: 0 });
+    expect(parseFrontmatter(await fs.readFile(file, "utf8"))).toMatchObject({ handoff: "clean", session_id: "lead" });
+    await handleUserPromptSubmit(lead);
+    await fs.appendFile(path.join(cwd, "src.txt"), "new work");
+    expect((await handleStop(lead)).code).toBe(2);
+    expect(parseFrontmatter(await fs.readFile(file, "utf8")).handoff).toBe("interrupted");
+    await fs.appendFile(file, "\nLead updated the plan.\n");
+    await handleSessionStart({ ...lead, source: "compact" });
+    await handleUserPromptSubmit(lead);
+    expect(await handleStop(lead)).toEqual({ code: 0 });
+    expect(parseFrontmatter(await fs.readFile(file, "utf8")).handoff).toBe("clean");
+  });
+
+  it.each([
+    ["sensitivity", "sensitive", false],
+    ["index_progress", "false", true]
+  ] as const)("removes previous summaries from both indexes on Stop after changing %s", async (key, value, work) => {
+    await withTrackerHome(async (home) => {
+      const cwd = await makeRepo();
+      const markdown = progressDoc({});
+      const file = await writeProgress(cwd, markdown);
+      await commitAll(cwd, "seed");
+      await upsertIndexedProject(parseProjectSummary(markdown, file), { homeDir: home, writeMarkdown: true });
+      const event = { cwd, session_id: "visibility" };
+      await handleSessionStart(event);
+      const indexes = [indexJsonPath(home), indexMarkdownPath(home)];
+      for (const index of indexes) expect(await fs.readFile(index, "utf8")).toContain("Wire the widget.");
+      await fs.writeFile(file, replaceFrontmatterValue(await fs.readFile(file, "utf8"), key, value));
+      if (work) await fs.writeFile(path.join(cwd, "work.txt"), "code");
+      expect((await handleStop(event)).code).toBe(work ? 2 : 0);
+      for (const index of indexes) expect(await fs.readFile(index, "utf8")).not.toContain("Wire the widget.");
+    });
+  });
+
+  it("indexes the restored handoff and changed notes without rewriting an unchanged index", async () => {
+    await withTrackerHome(async (home) => {
+      const cwd = await makeRepo();
+      const file = await writeProgress(cwd, progressDoc({}));
+      await commitAll(cwd, "seed");
+      const event = { cwd, session_id: "cache" };
+      await handleSessionStart(event);
+      await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Wire the widget.", "Test the widget."));
+      expect(await handleStop(event)).toEqual({ code: 0 });
+      const [project] = (await readProjectIndex({ homeDir: home })).projects;
+      expect(project.nextAction).toBe("Test the widget.");
+      expect(project.handoff).toBeUndefined();
+      const index = indexJsonPath(home);
+      const past = new Date(Date.now() - 60_000);
+      await fs.utimes(index, past, past);
+      const mtime = (await fs.stat(index)).mtimeMs;
+      await handleUserPromptSubmit(event);
+      expect(await handleStop(event)).toEqual({ code: 0 });
+      expect((await fs.stat(index)).mtimeMs).toBe(mtime);
+      await handleUserPromptSubmit(event);
+      await fs.writeFile(path.join(cwd, "work.txt"), "code");
+      expect((await handleStop(event)).code).toBe(2);
+      expect((await readProjectIndex({ homeDir: home })).projects[0].handoff).toBe("interrupted");
+    });
+  });
+
+  it.each([true, false])("preserves another host's handoff with the same id, owner stops first=%s", async (ownerFirst) => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    await commitAll(cwd, "seed");
+    const event = { cwd, session_id: "shared" };
+    const a = { provider: "claude-code" };
+    const b = { provider: "codex" };
+    await runHook("session-start", event, a);
+    const result = await runHook("session-start", event, b);
+    expect(result.stdout).toContain("may still be active");
+    expect(result.stdout).not.toContain("ended without a clean handoff");
+    await fs.writeFile(path.join(cwd, "src.txt"), "work");
+    await fs.appendFile(file, "\nRecorded by B.\n");
+    if (ownerFirst) await runHook("stop-soft", event, b);
+    const before = await fs.readFile(file, "utf-8");
+    expect((await runHook("stop", event, a)).stdout).toContain("another session");
+    expect(await fs.readFile(file, "utf-8")).toBe(before);
+    if (!ownerFirst) await runHook("stop-soft", event, b);
+    expect(parseFrontmatter(await fs.readFile(file, "utf-8"))).toMatchObject({
+      handoff: "clean", session_id: "codex:shared"
+    });
+  });
+
+  it("isolates two worktrees that share a session ID", async () => {
+    const { dir, file } = await startedRepoWithEdit("two-roots");
+    const sibling = path.join(path.dirname(dir), path.basename(dir) + "-worktree");
+    execFileSync("git", ["worktree", "add", "-q", "--detach", sibling], { cwd: dir });
+    await handleSessionStart({ cwd: sibling, session_id: "two-roots" });
+    expect(await handleStop({ cwd: dir, session_id: "two-roots" })).toEqual({ code: 0 });
+    expect(parseFrontmatter(await fs.readFile(file, "utf-8")).handoff).toBe("clean");
+    await fs.writeFile(path.join(sibling, "src.txt"), "different");
+    expect((await handleStop({ cwd: sibling, session_id: "two-roots" })).code).toBe(2);
+  });
+
+  it("detects dirty-to-different-dirty and branch drift at the same commit", async () => {
+    const { dir: cwd } = await startedRepoWithEdit("drift-1");
+    await handleStop({ cwd, session_id: "drift-1" });
+    await fs.appendFile(path.join(cwd, "src.txt"), "after checkpoint");
+    execFileSync("git", ["switch", "-q", "-c", "next"], { cwd });
+    const start = await handleSessionStart({ cwd, session_id: "drift-2" });
+    expect(start.stdout).toContain("Branch changed");
+    expect(start.stdout).toContain("Working tree changed");
+  });
+
+  it("validates note-only edits without invoking stale-work blocking", async () => {
+    const cwd = await makeRepo();
+    const file = await writeProgress(cwd, progressDoc({}));
+    await commitAll(cwd, "seed");
+    const event = { cwd, session_id: "note-health" };
+    await handleSessionStart(event);
+    await fs.writeFile(file, (await fs.readFile(file, "utf-8")).replace("## Next Action", "## Elsewhere"));
+    await fs.writeFile(path.join(cwd, "project-progress", "Tasks.md"), "password = accidental");
+    const result = await handleStop(event);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Missing required section: Next Action");
+    expect(result.stdout).toContain("Tasks.md");
+    expect(result.stdout).not.toContain("accidental");
+    expect(result.stdout).not.toContain("was not updated");
+  });
+
+  it("honors tracked opt-out on later turns without disabling commit checks", async () => {
+    const cwd = await makeRepo();
+    const original = progressDoc({ sensitivity: "sensitive" });
+    const file = await writeProgress(cwd, original);
+    await setProjectTrackingState(cwd, "opted-out");
+    for (const session_id of ["first", "second"]) {
+      const event = { cwd, session_id };
+      expect(await handleSessionStart(event)).toEqual({ code: 0 });
+      expect(await handlePreEdit(event)).toEqual({ code: 0 });
+      await fs.writeFile(path.join(cwd, "work.txt"), session_id);
+      expect(await handleStop(event)).toEqual({ code: 0 });
+      expect(await fs.readFile(file, "utf-8")).toBe(original);
+      expect((await readProjectTrackingState(cwd)).state).toBe("opted-out");
+    }
+    execFileSync("git", ["add", "project-progress"], { cwd });
+    expect((await handlePreCommit({ cwd, tool_input: { command: "git commit -m work" } })).stdout).toContain("deny");
+  });
+
+  it("finds the nearest tracked ancestor, stopping at a nested repo", async () => {
+    const cwd = await makeRepo();
+    await writeProgress(cwd, progressDoc({ project: "Outer" }));
+    const inner = path.join(cwd, "inner");
+    const sub = path.join(inner, "src");
+    await fs.mkdir(sub, { recursive: true });
+    expect(await handleUserPromptSubmit({ cwd: sub })).toEqual({ code: 0 });
+    expect((await handleSessionStart({ cwd: sub })).stdout).toContain("Outer");
+    execFileSync("git", ["init", "-q"], { cwd: inner });
+    expect((await handleSessionStart({ cwd: sub })).stdout).toContain("not initialized");
+    await writeProgress(inner, progressDoc({ project: "Inner" }));
+    expect((await handleSessionStart({ cwd: sub })).stdout).toContain("Inner");
+  });
+
+  it("uses the effective git target's policy, including chained -C options", async () => {
+    const cwd = await makeRepo();
+    const other = await makeRepo();
+    await writeProgress(cwd, progressDoc({}));
+    await writeProgress(other, progressDoc({ commit_progress: "false" }));
+    await fs.mkdir(path.join(other, "src"));
+    execFileSync("git", ["add", "project-progress"], { cwd: other });
+    const command = 'git -C "' + other.replace(/\\/g, "/") + '" -C src commit -m work';
+    expect((await handlePreCommit({ cwd, tool_input: { command } })).stdout).toContain("deny");
+    const reverse = 'git -C "' + cwd.replace(/\\/g, "/") + '" commit -m work';
+    expect((await handlePreCommit({ cwd: other, tool_input: { command: reverse } })).stdout).toBeUndefined();
+    const nested = path.join("Packages", "UI Kit");
+    await fs.mkdir(path.join(cwd, nested), { recursive: true });
+    const native = 'git -C "' + cwd + '" -C "' + nested + '" commit -m work';
+    expect(await handlePreCommit({ cwd: other, tool_input: { command: native } })).toEqual({ code: 0 });
+  });
+
   async function startedRepoWithEdit(sessionId: string): Promise<{ dir: string; file: string }> {
     const dir = await makeRepo();
     const file = await writeProgress(dir, progressDoc({ project: "Baseline" }));
@@ -1933,7 +2343,7 @@ describe("cc-adapter last runtime", () => {
 
       const progressOnly = await freshStop({ provider_last_used: "unknown" }, "claude-code", true, false);
       // No work beyond progress files: nothing to stamp, and the start-of-session interrupted mark is put back.
-      expect(progressOnly.frontmatter.handoff).toBe("clean");
+      expect(progressOnly.frontmatter.handoff).toBeUndefined();
       expect(progressOnly.frontmatter.provider_last_used).toBe("unknown");
     });
   });

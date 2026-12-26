@@ -10,15 +10,22 @@ const SECRET_PATTERNS = [
     ["GitHub token", /\bgh(?:p|o|u|s|r)_[A-Za-z0-9_]{20,}\b/],
     ["generic password assignment", /\b(?:password|passwd|pwd)\b\s*[:=]\s*['"]?[^'"\s]+/i]
 ];
-async function siblingMarkdown(progressPath) {
+async function findSecretFiles(progressPath, markdown) {
     const dir = path.dirname(progressPath);
-    let text = "";
+    const findings = SECRET_PATTERNS.map(([label, pattern]) => ({ label, pattern, files: [] }));
+    function scan(name, text) {
+        for (const { pattern, files } of findings) {
+            if (pattern.test(text))
+                files.push(name);
+        }
+    }
+    scan(path.basename(progressPath), markdown);
     try {
         for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
             if (!entry.isFile() || !entry.name.endsWith(".md") || entry.name === path.basename(progressPath))
                 continue;
             try {
-                text += "\n" + (await fs.readFile(path.join(dir, entry.name), "utf-8"));
+                scan(entry.name, await fs.readFile(path.join(dir, entry.name), "utf-8"));
             }
             catch {
                 // an unreadable sibling is skipped, it must not hide the Progress.md result
@@ -28,7 +35,8 @@ async function siblingMarkdown(progressPath) {
     catch {
         // directory unreadable: scan Progress.md only
     }
-    return text;
+    return findings.filter(({ files }) => files.length > 0)
+        .map(({ label, files }) => `Found secret-like value: ${label} (${files.join(", ")})`);
 }
 export async function validateProgressFile(progressPath) {
     if (!(await pathExists(progressPath))) {
@@ -41,12 +49,7 @@ export async function validateProgressFile(progressPath) {
         errors.push(`Missing required section: ${section}`);
     }
     // Agents write secrets into the log, tasks and decisions as readily as into Progress.md.
-    const secretScope = markdown + (await siblingMarkdown(progressPath));
-    for (const [label, pattern] of SECRET_PATTERNS) {
-        if (pattern.test(secretScope)) {
-            errors.push(`Found secret-like value: ${label}`);
-        }
-    }
+    errors.push(...await findSecretFiles(progressPath, markdown));
     return errors;
 }
 // `compact` cannot shorten live sections, so the "edit" remedy needs an agent prompt.
@@ -68,7 +71,7 @@ function kb(bytes) {
 export async function checkProgressHealth(progressDir) {
     const sources = await readProgressFiles(path.resolve(progressDir));
     const texts = new Map([...sources].map(([name, source]) => [name, source.text]));
-    const plan = planCompaction(texts, "health");
+    const plan = planCompaction(texts, "health", true);
     const findings = [];
     const moves = [...plan.moved].map(([name, headings]) => `${name} ${headings.length} blocks`);
     if (plan.folded.length > 0)
@@ -79,7 +82,7 @@ export async function checkProgressHealth(progressDir) {
     if (moves.length > 0 && worthSuggesting)
         findings.push({ message: `compact would move ${moves.join(", ")}`, remedy: "compact" });
     if (plan.repaired.length > 0)
-        findings.push({ message: `garbled characters in ${plan.repaired.join(", ")}`, remedy: "compact" });
+        findings.push({ message: `garbled characters in ${plan.repaired.join(", ")} (preview compact --repair-encoding)`, remedy: "compact" });
     const progress = plan.outputs.get("Progress.md") ?? texts.get("Progress.md");
     if (progress !== undefined) {
         const bytes = Buffer.byteLength(progress, "utf-8");

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" session-start"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" session-start --provider claude-code"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" user-prompt-submit"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" user-prompt-submit --provider claude-code"
           }
         ]
       }
@@ -27,8 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-commit",
-            "if": "Bash(git commit:*)"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-commit --provider claude-code"
           }
         ]
       },
@@ -37,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-edit"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/cc-adapter.js\" pre-edit --provider claude-code"
           }
         ]
       }

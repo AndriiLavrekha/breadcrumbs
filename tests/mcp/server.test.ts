@@ -27,6 +27,7 @@ import { readProjectIndex, refreshProjectIndex, upsertIndexedProject, writeProje
 import type { ProjectSummary } from "../../src/mcp/schema.js";
 import { replaceFrontmatterValue } from "../../src/mcp/writer.js";
 import { parseFrontmatter } from "../../src/mcp/markdown.js";
+import { sha256 } from "../../src/hash.js";
 
 function indexSummary(overrides: Partial<ProjectSummary>): ProjectSummary {
   return {
@@ -182,6 +183,25 @@ describe("MCP server tools", () => {
     );
   });
 
+  it("paginates duplicate names in stable path order and rejects stale or repurposed cursors", async () => {
+    const projects = Array.from({ length: 125 }, (_, i) => {
+      const dir = "/repo-" + (124 - i).toString().padStart(3, "0");
+      return indexSummary({ path: dir, progressPath: dir + "/project-progress/Progress.md" });
+    });
+    await withIndex(projects, async () => {
+      const first = JSON.parse(await projectsJson());
+      expect(first.nextCursor).toEqual(expect.any(String));
+      expect(first.items[0].path).toBe("/repo-000");
+      const second = JSON.parse(await projectsJson(undefined, { cursor: first.nextCursor }));
+      const third = JSON.parse(await projectsJson(undefined, { cursor: second.nextCursor }));
+      expect([second.returned, third.returned, third.truncated]).toEqual([50, 25, false]);
+      expect(third.items[24].path).toBe("/repo-124");
+      await expect(projectsJson(undefined, { cursor: first.nextCursor, status: "paused" })).rejects.toThrow(/cursor/i);
+      await upsertIndexedProject(indexSummary({ project: "Added" }));
+      await expect(projectsJson(undefined, { cursor: first.nextCursor })).rejects.toThrow(/cursor/i);
+    });
+  });
+
   it("tells the caller to restart the session after changing roots when none are set", async () => {
     await withIndex([], async () => {
       const list = JSON.parse(await projectsJson());
@@ -316,17 +336,19 @@ describe("MCP server tools", () => {
   });
 
   it("disambiguates duplicate names by exact path selector", async () => {
-    await withIndex(
-      [
-        indexSummary({ project: "Dup", progressPath: "C:/one/project-progress/Progress.md", path: "C:/one" }),
-        indexSummary({ project: "Dup", progressPath: "C:/two/project-progress/Progress.md", path: "C:/two" })
-      ],
-      async () => {
-        const resolution = await resolveProject("C:/two");
-        expect(resolution.error).toBeUndefined();
-        expect(resolution.project?.path).toBe("C:/two");
-      }
-    );
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "pp-exact-"));
+    const projects = await Promise.all(["one", "two"].map(async name => {
+      const dir = path.join(root, name);
+      const file = path.join(dir, "project-progress", "Progress.md");
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, "---\nproject: Dup\n---\n");
+      return indexSummary({ project: "Dup", progressPath: file, path: dir });
+    }));
+    await withIndex(projects, async () => {
+      const resolution = await resolveProject(projects[1].path);
+      expect(resolution.error).toBeUndefined();
+      expect(resolution.project?.progressPath).toBe(projects[1].progressPath);
+    });
   });
 
   it("resolves a Progress.md outside PROJECT_PROGRESS_ROOTS when the caller names its exact path", async () => {
@@ -629,6 +651,377 @@ describe("MCP server file-backed tools", () => {
     return { dir, file, summary: indexSummary({ project: "FileDemo", path: dir, progressPath: file, nextAction: "Old action" }) };
   }
 
+  it.each(["read", "write", "missing"] as const)("never follows an unrelated cached directory on an explicit %s", async kind => {
+    const left = await projectOnDisk();
+    const right = await projectOnDisk();
+    const project = left.dir.replace(/\\/g, "/");
+    await fs.writeFile(right.file, (await fs.readFile(right.file, "utf8")).replace("Old action", "Other checkout"));
+    const before = await fs.readFile(right.file);
+    if (kind === "missing") await fs.unlink(left.file);
+    await withIndex([{ ...right.summary, path: project }], async () => {
+      if (kind === "read") {
+        const read = await callTool("read_project_progress", { project });
+        expect(read.structuredContent).toMatchObject({ progressPath: left.file, nextAction: "Old action" });
+      } else {
+        const result = await callTool("update_project_progress", { project, section: "Next Action", content: "For Left" });
+        expect(result.isError).toBe(kind === "missing");
+        if (kind === "write") expect(await fs.readFile(left.file, "utf8")).toContain("For Left");
+      }
+      expect(await fs.readFile(right.file)).toEqual(before);
+    });
+  });
+
+  it("uses the canonical handoff when a standalone Progress.md was previously indexed", async () => {
+    const { file, dir, summary } = await projectOnDisk();
+    const standalone = path.join(dir, "Progress.md");
+    const text = (await fs.readFile(file, "utf8")).replace("Old action", "Standalone");
+    await fs.writeFile(standalone, text);
+    await withIndex([{ ...summary, progressPath: standalone }], async () => {
+      expect((await callTool("read_project_progress", { project: dir })).structuredContent)
+        .toMatchObject({ nextAction: "Old action" });
+      expect((await callTool("read_project_progress", { project: standalone })).structuredContent)
+        .toMatchObject({ nextAction: "Standalone" });
+    });
+  });
+
+  it.each([
+    ["read_project_progress", { expected_revision: "a".repeat(64) }],
+    ["update_project_progress", { section: "Done", content: "- Added", operation: "append" }],
+    ["update_project_progress", { section: "Done", content: "- Stale", expected_revision: "a".repeat(64) }],
+    ["update_project_progress", { section: "Done", content: "- Stale", runtime: { modle: "typo" } }],
+    ["mark_project_status", { status: "done", last_milestone: "Complete", expected_revision: "a".repeat(64) }],
+    ["set_project_gates", { tests: "done", expected_revision: "a".repeat(64) }]
+  ] as const)("rejects unknown arguments to %s before invoking the handler", async (name, args) => {
+    const { file, dir } = await projectOnDisk();
+    const before = await fs.readFile(file);
+    await withIndex([], async () => {
+      const result = await callTool(name, { project: dir, ...args });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toMatch(/unrecognized|unknown|unexpected/i);
+      expect(await fs.readFile(file)).toEqual(before);
+      expect((await readProjectIndex()).projects).toEqual([]);
+    });
+  });
+
+  it("rejects stale reads and all three stale writers and returns mergeable revisions", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      const expectedRevision = sha256(await fs.readFile(file, "utf8"));
+      const read = await callTool("read_project_progress", { project });
+      expect(read.structuredContent).toMatchObject({ revision: expectedRevision });
+      const newer = await callTool("update_project_progress", { project, section: "Next Action", content: "B wins", expectedRevision });
+      const text = await fs.readFile(file, "utf8");
+      const revision = sha256(text);
+      expect(newer.structuredContent).toMatchObject({ revision });
+      const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+        ["read_project_progress", { section: "Done" }, {}],
+        ["update_project_progress", { section: "Next Action", content: "Stale" }, { currentContent: "B wins" }],
+        ["mark_project_status", { status: "paused", last_milestone: "wait" }, { currentFrontmatter: { status: "active" } }],
+        ["set_project_gates", { tests: "failing" }, { currentFrontmatter: { gate_tests: null } }]
+      ];
+      for (const [name, args, current] of cases) {
+        const result = await callTool(name, { project, expectedRevision, ...args });
+        expect(result.isError, name).toBe(true);
+        expect(result.structuredContent, name).toMatchObject({ error: "conflict", revision, ...current });
+      }
+      expect(await fs.readFile(file, "utf8")).toBe(text);
+    });
+  });
+
+  it("saves a complete checkpoint in one replacement and clears evidence when its result changes", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      const revision = "a".repeat(40);
+      const input = {
+        project, sections: { "Next Action": "Recheck the integration", Blockers: "CI", "Resume Snapshot": "Review" },
+        runtime: { provider: "codex", agent: "worker" }, status: "blocked", last_milestone: "checked",
+        gates: { tests: "failing" }, evidence: { tests: { revision, label: "npm test", link: "tests/integration.ts" } }
+      };
+      const spy = vi.spyOn(fs, "rename");
+      try {
+        expect((await callTool("update_project_progress", input)).isError).toBe(false);
+        expect(spy.mock.calls.filter(([, target]) => target === file)).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
+      const text = await fs.readFile(file, "utf8");
+      expect(text).toContain("Recheck the integration");
+      const fm = parseFrontmatter(text);
+      expect(fm).toMatchObject({ provider_last_used: "codex", agent_last_used: "worker", effort_last_used: "unknown",
+        model_last_used: "unknown", gate_tests: "failing", status: "blocked", last_milestone: "checked" });
+      expect(JSON.parse(String(fm.gate_tests_evidence))).toMatchObject({ ...input.evidence.tests, at: expect.any(String) });
+      const list = await callTool("list_projects", { inbox: "failed" });
+      expect(list.structuredContent).toMatchObject({ total: 1, items: [{ project, gates: { tests: "failing" } }] });
+      expect((await callTool("set_project_gates", { project, tests: "done" })).isError).toBe(false);
+      const updated = parseFrontmatter(await fs.readFile(file, "utf8"));
+      expect(updated.gate_tests_evidence).toBeFalsy();
+      expect(updated.provider_last_used).toBe("codex");
+      expect((await callTool("list_projects", { inbox: "failed" })).structuredContent).toMatchObject({ total: 0 });
+    });
+  });
+
+  it("marks the recorded evidence stale when an older writer changes only its gate", async () => {
+    const { file, dir } = await projectOnDisk();
+    await withIndex([], async () => {
+      const saved = await callTool("set_project_gates", {
+        project: dir, tests: "done", evidence: { tests: { label: "Unit tests" } }
+      });
+      expect(saved.isError).toBe(false);
+      const read = async () => (await callTool("read_project_progress", { project: dir })).structuredContent;
+      expect(await read()).toMatchObject({ evidence: { tests: { result: "done", stale: false } } });
+
+      const original = await fs.readFile(file, "utf8");
+      await fs.writeFile(file, replaceFrontmatterValue(original, "gate_tests", "failing"));
+      expect(await read()).toMatchObject({
+        gates: { tests: "failing" },
+        evidence: { tests: { label: "Unit tests", result: "done", stale: true } },
+        warnings: expect.arrayContaining([expect.stringMatching(/tests evidence.*result/i)])
+      });
+    });
+  });
+
+  it("refuses malformed checkpoints without partial writes", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const before = await fs.readFile(file, "utf8");
+      for (const extra of [
+        { sections: { Blockers: "ok", Done: "## Invalid" } },
+        { sections: { Blockers: "ok", Unsupported: "no" } },
+        { runtime: { provider: "codex\nstatus: done" } },
+        { evidence: { tests: { label: "No gate" } } }
+      ]) {
+        const result = await callTool("update_project_progress", { project: "FileDemo", sections: { Blockers: "Test" }, ...extra });
+        expect(result.isError).toBe(true);
+        expect(await fs.readFile(file, "utf8")).toBe(before);
+      }
+    });
+  });
+
+  it("preserves the date of authorship for gate-only writes and resets omitted runtime on replacement", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      await fs.writeFile(file, replaceFrontmatterValue(await fs.readFile(file, "utf8"), "provider_last_used", "claude-code"));
+      await callTool("set_project_gates", { project, tests: "done" });
+      expect(parseFrontmatter(await fs.readFile(file, "utf8")).runtime_updated).toBe("2020-01-01");
+      expect((await callTool("read_project_progress", { project })).structuredContent).toMatchObject({
+        lastRuntime: expect.stringContaining("2020-01-01")
+      });
+      await callTool("update_project_progress", { project, section: "Resume Snapshot", content: "Updated" });
+      expect(parseFrontmatter(await fs.readFile(file, "utf8"))).toMatchObject({
+        runtime_updated: today(), provider_last_used: "unknown"
+      });
+    });
+  });
+
+  it("filters the project inbox while retaining status and pagination constraints", async () => {
+    const stale = indexSummary({ project: "Alpha", updated: "2020-04-04", status: "blocked", blockers: "Await approval" });
+    const review = indexSummary({ project: "Beta", progressPath: "/beta/Progress.md", updated: today(), handoff: "interrupted" });
+    await withIndex([stale, review], async () => {
+      for (const [inbox, project] of [["review", "Beta"], ["blocked", "Alpha"], ["stale", "Alpha"]]) {
+        expect((await callTool("list_projects", { inbox })).structuredContent).toMatchObject({ total: 1, items: [{ project }] });
+      }
+      expect((await callTool("list_projects", { inbox: "blocked", status: "active" })).structuredContent).toMatchObject({ total: 0 });
+    });
+  });
+
+  it("requires a path for a newly duplicated worktree even when only one name was cached", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "pp-duplicated-"));
+    const first = await projectOnDisk(root);
+    await projectOnDisk(root);
+    await withIndex([first.summary], async () => {
+      process.env.PROJECT_PROGRESS_ROOTS = root;
+      const before = await fs.readFile(first.file, "utf8");
+      const changed = await callTool("update_project_progress", { project: "FileDemo", section: "Done", content: "No" });
+      expect(changed.isError).toBe(true);
+      expect(await fs.readFile(first.file, "utf8")).toBe(before);
+    });
+  });
+
+  it.each(["\n", "\r\n"])("appends without normalizing existing fenced evidence with %j endings", async eol => {
+    const { file, summary } = await projectOnDisk();
+    const evidence = ["- [x] old  ", "  ~~~", "  first", "", "", "  second", "  ~~~"].join(eol);
+    const original = (await fs.readFile(file, "utf8")).replace(/\n/g, eol)
+      .replace("## Done" + eol + eol + "None.", "## Done" + eol + eol + evidence);
+    await fs.writeFile(file, original);
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      const request = { project, section: "Done", mode: "append", content: "- [x] new", expectedRevision: sha256(original) };
+      const saved = await callTool("update_project_progress", request);
+      expect(saved.isError).toBe(false);
+      const full = evidence + eol + "- [x] new";
+      expect(await fs.readFile(file, "utf8")).toContain(full);
+      expect((await callTool("update_project_progress", request)).structuredContent).toMatchObject({ currentContent: full });
+      expect((await callTool("read_project_progress", { project, section: "Done" })).structuredContent)
+        .toMatchObject({ sectionContent: full });
+    });
+  });
+
+  it("folds a safe append before enforcing the retained section budget", async () => {
+    const { file, summary } = await projectOnDisk();
+    const previous = "- [x] " + "a".repeat(2694);
+    const content = "- [x] " + "b".repeat(1394);
+    const original = (await fs.readFile(file, "utf8")).replace("## Done\n\nNone.", "## Done\n\n" + previous);
+    await fs.writeFile(file, original);
+    await withIndex([summary], async () => {
+      const request = { project: "FileDemo", section: "Done", mode: "append", content, expectedRevision: sha256(original) };
+      const saved = await callTool("update_project_progress", request);
+      expect(saved.structuredContent).toMatchObject({ updated: true, archived: 1 });
+      expect((await callTool("update_project_progress", request)).isError).toBe(true);
+      const after = await fs.readFile(file, "utf8");
+      expect(after).toContain(content);
+      expect(after).not.toContain(previous);
+      const archive = await fs.readFile(path.join(path.dirname(file), "Archive.md"), "utf8");
+      expect(archive.split(previous)).toHaveLength(2);
+    });
+  });
+
+  it("rejects an oversized append when folding would split a fence", async () => {
+    const { file, summary } = await projectOnDisk();
+    const value = "~~~\n" + "x".repeat(2700) + "\n~~~";
+    const original = (await fs.readFile(file, "utf8")).replace("## Done\n\nNone.", "## Done\n\n" + value);
+    await fs.writeFile(file, original);
+    await withIndex([summary], async () => {
+      const request = { project: "FileDemo", section: "Done", mode: "append", content: "- " + "b".repeat(1400), expectedRevision: sha256(original) };
+      expect((await callTool("update_project_progress", request)).isError).toBe(true);
+      expect(await fs.readFile(file, "utf8")).toBe(original);
+    });
+  });
+
+  it("rejects a name-only write if a stale cache points at a different checkout", async () => {
+    const left = await projectOnDisk();
+    const right = await projectOnDisk();
+    const before = await fs.readFile(right.file);
+    await withIndex([{ ...right.summary, path: left.dir }], async () => {
+      const result = await callTool("mark_project_status", { project: "FileDemo", status: "done", last_milestone: "stale" });
+      expect(result.isError).toBe(true);
+      expect(await fs.readFile(right.file)).toEqual(before);
+    });
+  });
+
+  it("keeps the neighboring heading when Done has no body", async () => {
+    const { file, summary } = await projectOnDisk();
+    const before = (await fs.readFile(file, "utf8")).replace("## Done\n\nNone.\n\n## Blockers", "## Done\n## Blockers");
+    await fs.writeFile(file, before);
+    await withIndex([summary], async () => {
+      const result = await callTool("update_project_progress", {
+        project: "FileDemo", section: "Done", mode: "append", content: "- Added", expectedRevision: sha256(before)
+      });
+      expect(result.isError).toBe(false);
+      expect(await fs.readFile(file, "utf8")).toContain("- Added\n\n## Blockers");
+    });
+  });
+
+  it("retains a complete oversized append for recovery if the archive is unavailable", async () => {
+    const { file, summary } = await projectOnDisk();
+    const old = "- [x] " + "a".repeat(2694);
+    const added = "- [x] " + "b".repeat(1394);
+    const before = (await fs.readFile(file, "utf8")).replace("## Done\n\nNone.", "## Done\n\n" + old);
+    await fs.writeFile(file, before);
+    await fs.mkdir(path.join(path.dirname(file), "Archive.md"));
+    await withIndex([summary], async () => {
+      const result = await callTool("update_project_progress", {
+        project: "FileDemo", section: "Done", mode: "append", content: added, expectedRevision: sha256(before)
+      });
+      const saved = await fs.readFile(file, "utf8");
+      expect(result.structuredContent).toMatchObject({ updated: true, unarchivedItems: [old], revision: sha256(saved) });
+      expect(saved).toContain(old + "\n" + added);
+    });
+  });
+
+  it("returns an explicit-path read error instead of retrying another file", async () => {
+    const { dir, file, summary } = await projectOnDisk();
+    await fs.writeFile(path.join(dir, "Progress.md"), "## Next Action\nUnrelated");
+    await fs.writeFile(file, Buffer.from([0xe9]));
+    await withIndex([summary], async () => {
+      const result = await callTool("read_project_progress", { project: dir });
+      expect(result.structuredContent).toMatchObject({ error: { code: "read_failed" } });
+    });
+  });
+
+  it("allows explicit guarded Done appends without duplicating a retried submission", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      const append = { project, mode: "append", section: "Done", content: "- Added" };
+      const expectedRevision = sha256(await fs.readFile(file, "utf8"));
+      expect((await callTool("update_project_progress", append)).isError).toBe(true);
+      expect((await callTool("update_project_progress", { ...append, section: "Resume Snapshot", expectedRevision })).isError).toBe(true);
+      expect((await callTool("update_project_progress", { ...append, expectedRevision })).isError).toBe(false);
+      expect((await callTool("update_project_progress", { ...append, expectedRevision })).isError).toBe(true);
+      const text = await fs.readFile(file, "utf8");
+      expect(text).toContain("## Done\n\nNone.\n- Added");
+      expect(text.match(/- Added/g)).toHaveLength(1);
+    });
+  });
+
+  it.each(["Failure is tracked separately", "false"])("rejects contradictory strict completion and records the exception %j", async exception => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const project = "FileDemo";
+      await callTool("set_project_gates", { project, tests: "failing" });
+      const before = await fs.readFile(file, "utf8");
+      const status = { project, status: "done", last_milestone: "finished", strict: true };
+      const refused = await callTool("mark_project_status", status);
+      expect(refused.isError).toBe(true);
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+      const allowed = await callTool("mark_project_status", { ...status, exception });
+      expect(allowed.structuredContent).toMatchObject({ updated: true, warnings: expect.any(Array) });
+      expect(await fs.readFile(file, "utf8")).toContain("status_exception: " + exception);
+      expect((await callTool("read_project_progress", { project })).structuredContent)
+        .toMatchObject({ statusException: exception });
+      await callTool("mark_project_status", { project, status: "active", last_milestone: "Reopened" });
+      expect((await callTool("read_project_progress", { project })).structuredContent).not.toHaveProperty("statusException");
+    });
+  });
+
+  it("refuses cached names after a manual rename and refreshes the old cache entry", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const renamed = (await fs.readFile(file, "utf8")).replace("FileDemo", "Renamed");
+      await fs.writeFile(file, renamed);
+      expect((await callTool("update_project_progress", { project: "FileDemo", section: "Done", content: "No" })).isError).toBe(true);
+      expect(await fs.readFile(file, "utf8")).toBe(renamed);
+      expect((await readProjectIndex()).projects.map(p => p.project)).toEqual(["Renamed"]);
+      expect((await callTool("read_project_progress", { project: "FileDemo" })).isError).toBe(true);
+    });
+  });
+
+  it("does not restore cached text after privacy changed between a live read and its index write", async () => {
+    const { dir, file, summary } = await projectOnDisk();
+    const previous = await fs.readFile(file);
+    await withIndex([summary], async () => {
+      const spy = vi.spyOn(fs, "readFile").mockImplementationOnce(async () => {
+        await fs.writeFile(file, previous.toString().replace("sensitivity: normal", "index_progress: false"));
+        return previous;
+      });
+      try {
+        expect((await callTool("read_project_progress", { project: dir })).isError).toBe(false);
+        expect(spy.mock.calls[0][0]).toBe(file);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await readProjectIndex()).projects).toEqual([]);
+    });
+  });
+
+  it("serves hidden notes by exact path only, without returning them from cache or discovery", async () => {
+    const { dir, file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      process.env.PROJECT_PROGRESS_ROOTS = dir;
+      const text = await fs.readFile(file, "utf8");
+      for (const policy of ["sensitivity: sensitive", "index_progress: false"]) {
+        await fs.writeFile(file, text.replace("sensitivity: normal", policy));
+        expect((await callTool("read_project_progress", { project: dir })).isError).toBe(false);
+        expect((await readProjectIndex()).projects).toEqual([]);
+        expect((await callTool("read_project_progress", { project: "FileDemo" })).isError).toBe(true);
+        expect(JSON.parse(await refreshProjectsJson()).total).toBe(0);
+      }
+    });
+  });
+
   it("refuses a lossy rewrite of a non-UTF-8 Progress.md", async () => {
     const { file, summary } = await projectOnDisk();
     const bytes = Buffer.concat([await fs.readFile(file), Buffer.from([0xe9])]);
@@ -643,7 +1036,7 @@ describe("MCP server file-backed tools", () => {
 
   it("can resume a Done write interrupted between the archive and final replacement", async () => {
     const { file, summary } = await projectOnDisk();
-    const request = { project: "FileDemo", section: "Done", content: "- once\n" + "x".repeat(2800) };
+    const request = { project: "FileDemo", section: "Done", content: "- once\n- " + "x".repeat(2800) };
     await withIndex([summary], async () => {
       const rename = fs.rename;
       let writes = 0;
@@ -667,7 +1060,7 @@ describe("MCP server file-backed tools", () => {
   it("does not archive the same Done submission twice after a client retries", async () => {
     const { file, summary } = await projectOnDisk();
     await withIndex([summary], async () => {
-      const request = { project: "FileDemo", section: "Done", content: "- once\n" + "x".repeat(2800) };
+      const request = { project: "FileDemo", section: "Done", content: "- once\n- " + "x".repeat(2800) };
       for (let i = 0; i < 2; i++) {
         expect((await callTool("update_project_progress", request)).isError).toBe(false);
       }
@@ -683,7 +1076,7 @@ describe("MCP server file-backed tools", () => {
       await fs.unlink(cache);
       await fs.mkdir(cache);
       await fs.mkdir(path.join(path.dirname(file), "Archive.md"));
-      const content = "- old\n" + "x".repeat(2800);
+      const content = "- old\n- " + "x".repeat(2800);
       const result = await callTool("update_project_progress", { project: dir, section: "Done", content });
       expect(result.isError).toBe(false);
       expect(result.structuredContent).toMatchObject({ updated: true, unarchivedItems: ["- old"], indexError: expect.any(String) });
@@ -702,6 +1095,7 @@ describe("MCP server file-backed tools", () => {
 
       expect(result.isError).toBe(false);
       expect(result.structuredContent).toMatchObject({ nextAction: "New action" });
+      expect((await readProjectIndex()).projects[0].nextAction).toBe("New action");
     });
   });
 

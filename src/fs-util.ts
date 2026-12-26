@@ -12,6 +12,21 @@ export async function readUtf8(filePath: string): Promise<string> {
   }
 }
 
+// A rename replaces a directory entry, so resolve its parent rather than the
+// file itself. Installers can take a lock before creating the destination.
+async function physicalWriteKey(file: string): Promise<string> {
+  let parent = path.dirname(file);
+  for (;;) {
+    try {
+      const resolved = path.join(await fs.realpath(parent), path.relative(parent, file));
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path.dirname(parent)) throw error;
+      parent = path.dirname(parent);
+    }
+  }
+}
+
 // Queue local calls to avoid competing for the same interprocess lock.
 const writeQueues = new Map<string, Promise<void>>();
 
@@ -19,7 +34,7 @@ export function enqueueWrite<T>(filePath: string, task: () => Promise<T>): Promi
   const resolved = path.resolve(filePath);
   const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
   const previous = writeQueues.get(key) ?? Promise.resolve();
-  const run = previous.then(() => withWriteLock(key, task));
+  const run = previous.then(async () => withWriteLock(await physicalWriteKey(resolved), task));
   const settled = run.then(() => undefined, () => undefined);
   writeQueues.set(key, settled);
   void settled.then(() => {

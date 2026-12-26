@@ -33,14 +33,24 @@ function ignoreMissing(error) {
 }
 async function codexPlugin(profile, config) {
     const text = await fs.readFile(config, "utf8").catch(ignoreMissing);
-    if (!text)
-        return;
-    if (!/^\s*\[\s*plugins\s*\.\s*(["'])breadcrumbs@breadcrumbs\1\s*\]\s*(?:#.*)?$/m.test(text))
-        return;
+    const header = /^\s*\[\s*plugins\s*\.\s*(["'])breadcrumbs@breadcrumbs\1\s*\]\s*(?:#.*)?$/m;
+    const match = text && header.exec(text);
+    if (!match)
+        return {};
+    const block = text.slice(match.index + match[0].length).split(/^\s*\[/m)[0];
     const cache = path.join(profile, "plugins/cache/breadcrumbs/breadcrumbs");
     const entries = await fs.readdir(cache, { withFileTypes: true }).catch(ignoreMissing);
     const versions = entries?.filter(entry => entry.isDirectory()) ?? [];
-    return versions.length === 1 ? { version: versions[0].name } : {};
+    const native = versions.length === 1 ? { version: versions[0].name } : {};
+    if (!/^\s*enabled\s*=\s*true\s*(?:#.*)?$/m.test(block)) {
+        return { native, error: "Codex plugin is disabled or enablement is unknown." };
+    }
+    if (!native.version)
+        return { native, error: "Codex plugin cache is missing or ambiguous. Verify the active plugin in Codex." };
+    const server = path.join(cache, native.version, "dist/src/mcp/server.js");
+    if (!(await fs.stat(server).catch(ignoreMissing))?.isFile())
+        return { native, error: "Codex plugin MCP runtime is missing." };
+    return { native };
 }
 export async function detectHosts(options) {
     const { homeDir, commandRunner, env } = options;
@@ -65,15 +75,16 @@ export async function detectHosts(options) {
             const profile = profileId(host, homeDir);
             const status = await fileProviderStatus(host, homeDir, {}, projectProgress);
             const managed = status.bootstrapInstalled || status.mcpConfigured || !!status.skillInstalled;
-            const native = host === "codex" ? await codexPlugin(profile, status.files.mcpConfig)
-                : status.pluginInstalled ? { version: status.pluginVersion } : undefined;
+            const registration = host === "codex" ? await codexPlugin(profile, status.files.mcpConfig)
+                : status.pluginInstalled ? { native: { version: status.pluginVersion }, error: status.pluginError } : {};
             const detected = managed || await pathExists(profile) || Boolean(findOnPath(host, env));
-            results.push({ host, detected, supported: true, managed, ...(native && { native }) });
+            results.push({ host, detected, supported: true, managed, ...registration });
         }
         catch (cause) {
             const error = host === "hermes" ? "Could not list Hermes skills or MCP servers"
                 : cause instanceof SyntaxError ? "Invalid JSON in " + labels[host] + " configuration"
-                    : "Could not read " + labels[host] + " configuration or plugin cache";
+                    : cause instanceof Error && /CLAUDE_CONFIG_DIR|GROK_HOME|CODEX_HOME/.test(cause.message) ? cause.message
+                        : "Could not read " + labels[host] + " configuration or plugin cache";
             results.push({ host, detected: true, supported: true, managed: false, error });
         }
     }

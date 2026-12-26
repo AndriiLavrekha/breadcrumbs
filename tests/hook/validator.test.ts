@@ -35,7 +35,7 @@ describe("validateProgressFile", () => {
 
     await fs.writeFile(path.join(dir, "Session Log.md"), "## Log\n\npassword = hunter2pass\n", "utf-8");
 
-    expect(await validateProgressFile(file)).toEqual(["Found secret-like value: generic password assignment"]);
+    expect(await validateProgressFile(file)).toEqual(["Found secret-like value: generic password assignment (Session Log.md)"]);
   });
 
   it("reports one error per secret kind even when several files contain it", async () => {
@@ -98,7 +98,7 @@ describe("checkProgressHealth", () => {
     const findings = await checkProgressHealth(dir);
     expect(findings).toEqual([
       { message: "compact would move Progress.md 1 blocks", remedy: "compact" },
-      { message: "garbled characters in Decisions.md", remedy: "compact" },
+      { message: "garbled characters in Decisions.md (preview compact --repair-encoding)", remedy: "compact" },
       { message: "Progress.md Next Action is 4100 characters (budget 4000)", remedy: "edit" }
     ]);
   });
@@ -127,7 +127,7 @@ describe("checkProgressHealth", () => {
     const garbled = "# Notes\n\n\u00e2\u20ac\u201d\n";
     const dir = await folder({ "Progress.md": valid, "Decisions.md": garbled, "Open Questions.md": garbled });
     expect(await checkProgressHealth(dir)).toEqual([
-      { message: "garbled characters in Decisions.md, Open Questions.md", remedy: "compact" }
+      { message: "garbled characters in Decisions.md, Open Questions.md (preview compact --repair-encoding)", remedy: "compact" }
     ]);
   });
 });
