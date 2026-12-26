@@ -25,6 +25,12 @@ Follow the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blo
 - Gate evidence now records the result alongside its timestamp. A later change or missing historical result is flagged. Resume shows deliberate status exceptions. Shared summaries omit the explanation.
 - Retained legacy runtimes keep their compatible managed instructions. Stable-only updates still refuse this prerelease. Complete pending archive moves with the original CLI and options before switching versions.
 
+### Windows CI correction, 26 December 2026
+
+[PR #4, first hosted run](https://github.com/AndriiLavrekha/breadcrumbs/actions/runs/52001592938) passed both Ubuntu jobs. Windows failed two index checks. The short spelling of a regular directory expanded to its long name, which made refresh discard live notes outside configured roots and skip unreadable-file diagnostics.
+
+The same failures reproduced locally with an 8.3 temporary directory. Windows now checks directory components for junctions and links before reading a cached note. The regression checks a valid short path, a junction beneath it and invalid UTF-8. All 110 focused MCP tests passed under a short temporary path. The original archive is superseded. Only the corrected build that passes the release gates is eligible for publication.
+
 ### Local results, 26 December 2026
 
 The clean verification worktree ran `npm ci`, build, typecheck, benchmark compilation and the full test suite. Windows Node 24.14.0 passed 879 tests with three POSIX skips. The first run put test fixtures inside an enclosing Git repository and failed five tests requiring a non-Git directory. Moving the fixtures outside Git resolved all five with the tests unchanged.

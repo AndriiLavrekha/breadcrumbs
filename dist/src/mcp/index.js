@@ -53,6 +53,26 @@ export function matchesProgressPath(project) {
     const relative = paths.relative(project.path, project.progressPath);
     return relative === "Progress.md" || relative === paths.join("project-progress", "Progress.md");
 }
+// Windows expands 8.3 names in realpath even for ordinary directories. Check
+// each ancestor directly, before descending into a junction or symlink.
+async function isLocalNote(file) {
+    const root = path.parse(file).root;
+    if (process.platform === "win32") {
+        let dir = root;
+        for (const part of file.slice(root.length).split(path.sep).slice(0, -1)) {
+            dir = path.join(dir, part);
+            const entry = await fs.lstat(dir);
+            if (entry.isSymbolicLink() || !entry.isDirectory())
+                return false;
+        }
+    }
+    if (!(await fs.lstat(file)).isFile())
+        return false;
+    const canonical = await fs.realpath(file);
+    return process.platform === "win32"
+        ? path.parse(canonical).root.toLowerCase() === root.toLowerCase()
+        : canonical === file;
+}
 // Outside configured roots only recheck visibility on registered local files.
 // Do not walk directories or copy fresh prose from a cache-supplied path.
 async function stillVisible(project, diagnostics) {
@@ -62,7 +82,7 @@ async function stillVisible(project, diagnostics) {
         return false;
     const file = path.resolve(project.progressPath);
     try {
-        if (!(await fs.lstat(file)).isFile() || path.relative(file, await fs.realpath(file)))
+        if (!await isLocalNote(file))
             return false;
         return isIndexable(parseProjectSummary(await readUtf8(file), file));
     }

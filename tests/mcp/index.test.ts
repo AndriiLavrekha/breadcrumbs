@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -69,6 +70,39 @@ describe("project index", () => {
     expect(refreshed.diagnostics).toBeUndefined();
     for (const index of [indexJsonPath(homeDir), indexMarkdownPath(homeDir)]) {
       expect(await fs.readFile(index, "utf8")).not.toMatch(/withdraw from local indexes|new private text/);
+    }
+  });
+
+  it.runIf(process.platform === "win32")("accepts a short Windows directory spelling but refuses a junction beneath it", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-short-"));
+    const long = path.join(homeDir, "Registered project with spaces");
+    await fs.mkdir(long);
+    // Keep the command constant. Windows can return the long spelling on
+    // volumes where creating 8.3 names is disabled.
+    const short = execFileSync("cmd.exe", ["/d", "/c", "for %I in (.) do @echo %~fsI"], {
+      cwd: long, encoding: "utf8", windowsHide: true
+    }).trim();
+    expect(await fs.realpath(short)).toBe(await fs.realpath(long));
+    const file = path.join(short, "Progress.md");
+    const linked = path.join(short, "link");
+    await fs.writeFile(file, "---\nproject: Live\n---\n");
+    const target = path.join(homeDir, "other");
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, "Progress.md"), "---\nproject: Alias\n---\n");
+    await fs.symlink(target, linked, "junction");
+    try {
+      await upsertIndexedProject(summary({ project: "Live", path: short, progressPath: file }), { homeDir });
+      await upsertIndexedProject(summary({ project: "Alias", path: linked, progressPath: path.join(linked, "Progress.md") }), { homeDir });
+      const result = await refreshProjectIndex([], [], { homeDir });
+      expect(result.projects.map(project => project.project)).toEqual(["Live"]);
+      expect(result.diagnostics).toBeUndefined();
+
+      await fs.writeFile(file, Buffer.from([0xe9]));
+      const invalid = await refreshProjectIndex([], [], { homeDir });
+      expect(invalid.projects).toEqual([]);
+      expect(invalid.diagnostics?.unreadableFiles).toContain(file);
+    } finally {
+      await fs.unlink(linked);
     }
   });
 
