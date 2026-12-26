@@ -29,9 +29,12 @@ describe("offline npm distribution", () => {
       ]) {
         expect(files, "Missing package component " + component).toContain(component);
       }
-      for (const file of ["README.md", "MANUAL_TESTING.md", "TESTING.md", "RELEASE_CHECKLIST.md"]) {
+      for (const file of ["README.md", "MANUAL_TESTING.md", "TESTING.md", "RELEASE_CHECKLIST.md", "WORKFLOWS.md"]) {
         expect(files).toContain(file);
         const markdown = await fs.readFile(file, "utf8");
+        for (const [, target] of markdown.matchAll(/\]\((?!https?:|#)([^)#]+)(?:#[^)]+)?\)/g)) {
+          expect(files, file + " links to " + target).toContain(target.replace(/^\.\//, ""));
+        }
         const packagedPath = /(?:`(?:\.\/)?|node )((?:dist\/src|agent-instructions|skills|commands|hooks|\.agents\/plugins|\.codex-plugin|\.claude-plugin)\/[\w./-]+\.(?:md|js|json)|\.mcp(?:\.codex)?\.json)\b/g;
         for (const [snippet, rel] of markdown.matchAll(packagedPath)) {
           expect(files, file + " refers to " + snippet).toContain(rel);
@@ -66,6 +69,11 @@ describe("offline npm distribution", () => {
         return response.result;
       };
       run(["init", project, "--project", "ReleaseFixture"]);
+      const resume = JSON.parse(run(["resume", project, "--json"]));
+      expect(resume.project).toBe("ReleaseFixture");
+      expect(resume.revision).toMatch(/^[a-f0-9]{64}$/);
+      run(["task", "add", project, "--id", "smoke", "--title", "Check handoff"]);
+      expect(JSON.parse(run(["tasks", project, "--ready", "--json"])).items[0].id).toBe("smoke");
       const handshake = request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "release-test", version: "1" }
       });
@@ -76,7 +84,11 @@ describe("offline npm distribution", () => {
       const call = (name: string, args: object) => request("tools/call", { name, arguments: args }).structuredContent;
       expect(call("list_projects", {}).items).toMatchObject([{ project: "ReleaseFixture" }]);
       const update = { project: "ReleaseFixture", section: "Next Action", content: "Check packed client" };
-      expect(call("update_project_progress", update).updated).toBe(true);
+      const saved = call("update_project_progress", { ...update, expectedRevision: resume.revision, gates: { tests: "failing" } });
+      expect(saved.updated).toBe(true);
+      expect(call("read_project_progress", { project, expectedRevision: saved.revision })).toMatchObject({
+        gates: { tests: "failing" }, revision: saved.revision
+      });
       expect(call("read_project_progress", { project }).nextAction).toBe(update.content);
       run(["uninstall", "-g", "codex"]);
       const status = run(["status", "-g", "codex"]);

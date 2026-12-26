@@ -81,7 +81,9 @@ describe("offline host detection", () => {
 
   it("recognizes only present user or unscoped Claude plugin records", async () => {
     const plugins = path.join(homeDir, ".claude", "plugins");
-    await fs.mkdir(plugins, { recursive: true });
+    await fs.mkdir(path.join(plugins, "dist/src/mcp"), { recursive: true });
+    await fs.writeFile(path.join(plugins, "dist/src/mcp/server.js"), "present");
+    await fs.writeFile(path.join(homeDir, ".claude/settings.json"), '{"enabledPlugins":{"breadcrumbs@breadcrumbs":true}}');
     const record = { version: "0.9.0", installPath: plugins };
     const register = (...entries: object[]) => fs.writeFile(path.join(plugins, "installed_plugins.json"),
       JSON.stringify({ plugins: { "breadcrumbs@breadcrumbs": entries } }));

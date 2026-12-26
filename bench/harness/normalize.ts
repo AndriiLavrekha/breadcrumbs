@@ -1,4 +1,4 @@
-import type { TranscriptEvent } from "./transcript.js";
+import { normalizeTranscriptPath, type TranscriptEvent } from "./transcript.js";
 
 // Billed tokens for one assistant step: what the step actually cost to produce.
 // Cache reads are excluded. They are dominated by the unchanged system prompt
@@ -20,17 +20,13 @@ function billedTokens(usage: Record<string, unknown> | undefined, line: number):
   return total;
 }
 
-function slashes(value: string): string {
-  return value.replace(/\\/g, "/").replace(/\/+$/, "");
-}
-
 // Session transcripts record absolute paths; a scenario's expectations are
 // written relative to the repository root, because that is the only form that
 // survives being run in a fresh temp directory. Without relativizing, no
 // mustTouch entry can ever match and every edit is scored as a wrong touch.
 function relativize(filePath: string, root: string): string {
   if (!root) return filePath;
-  const prefix = slashes(root) + "/";
+  const prefix = normalizeTranscriptPath(root) + "/";
   // Windows paths differ in case between what the shell reports and what the
   // tool recorded, so compare case-insensitively but return the recorded form.
   const windows = /^[a-z]:\//i.test(prefix) || prefix.startsWith("//");
@@ -41,7 +37,7 @@ function relativize(filePath: string, root: string): string {
 function toolPath(input: Record<string, unknown> | undefined, root: string): string {
   if (!input) return "";
   const value = input.file_path ?? input.path ?? input.notebook_path;
-  return typeof value === "string" ? relativize(slashes(value), root) : "";
+  return typeof value === "string" ? relativize(normalizeTranscriptPath(value), root) : "";
 }
 
 // Converts a Claude Code session transcript into the harness's normalized
@@ -53,12 +49,14 @@ function toolPath(input: Record<string, unknown> | undefined, root: string): str
 // the step cost, while their content is not an action the agent took and must
 // not satisfy a correctNextAction matcher.
 //
-// Sidechain records are dropped. They belong to subagents, which run their own
-// budget and would otherwise be scored as if the main agent had said it.
+// Subagents contribute only an aggregate usage record. Their actions cannot
+// satisfy the main agent's matchers or confirm its pending tool calls.
 export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[] {
   const events: TranscriptEvent[] = [];
   const seen = new Set<string>();
+  const pending = new Map<string, TranscriptEvent>();
   const messages = new Map<string, { first?: TranscriptEvent; tokens: number }>();
+  const sidechains = new Map<string, number>();
 
   for (const [index, line] of jsonl.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
@@ -75,14 +73,36 @@ export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[]
       continue;
     }
 
-    if (record?.type !== "assistant" || record.isSidechain === true) continue;
+    if (record?.type === "user") {
+      if (record.isSidechain === true) continue;
+      const blocks = (record.message as { content?: unknown })?.content;
+      if (Array.isArray(blocks)) {
+        for (const block of blocks) {
+          if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+          const event = pending.get(block.tool_use_id);
+          if (event) event.success = block.is_error === false || block.is_error === undefined;
+          pending.delete(block.tool_use_id);
+        }
+      }
+      continue;
+    }
+    if (record?.type !== "assistant") continue;
 
+    const sidechain = record.isSidechain === true;
+    const agent = sidechain ? String(record.agentId ?? "") : null;
     if (typeof record.uuid === "string" && record.uuid) {
-      if (seen.has(record.uuid)) continue;
-      seen.add(record.uuid);
+      const key = JSON.stringify([agent, record.uuid]);
+      if (seen.has(key)) continue;
+      seen.add(key);
     }
 
     const message = record.message as { id?: unknown; content?: unknown; usage?: Record<string, unknown> } | undefined;
+    const id = typeof message?.id === "string" ? message.id : "";
+    if (sidechain) {
+      const key = JSON.stringify([agent, id || index]);
+      sidechains.set(key, Math.max(sidechains.get(key) ?? 0, billedTokens(message?.usage, index + 1)));
+      continue;
+    }
     const content = Array.isArray(message?.content) ? (message.content as Record<string, unknown>[]) : [];
 
     const start = events.length;
@@ -98,11 +118,11 @@ export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[]
           name: block.name,
           path: toolPath(block.input as Record<string, unknown> | undefined, runRoot)
         });
+        if (typeof block.id === "string" && block.id) pending.set(block.id, events.at(-1)!);
       }
     }
 
     // Distinct records may carry separate blocks of one message with cumulative usage.
-    const id = typeof message?.id === "string" ? message.id : "";
     const previous = messages.get(id);
     const first = previous?.first ?? events[start];
     const tokens = Math.max(previous?.tokens ?? 0, billedTokens(message?.usage, index + 1));
@@ -110,5 +130,8 @@ export function normalizeSession(jsonl: string, runRoot = ""): TranscriptEvent[]
     if (first) first.tokens = tokens;
   }
 
+  const tokens = [...sidechains.values()].reduce((sum, value) => sum + value, 0);
+  if (!Number.isSafeInteger(tokens)) throw new Error("Sidechain token total exceeds the safe integer range");
+  if (tokens) events.push({ kind: "sidechain", tokens, text: "", name: "", path: "" });
   return events;
 }

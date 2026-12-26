@@ -7,9 +7,9 @@ Initialize Breadcrumbs for the current project.
 
 Use the `breadcrumbs` skill. Steps:
 
-1. If `project-progress/Progress.md` already exists, stop and report it is already initialized — do not overwrite it.
+1. If `project-progress/Progress.md` already exists, retry registration with `breadcrumbs init .` when available and stop. Preserve existing notes and never use `--force` for recovery.
 2. Otherwise create the `project-progress/` directory from the canonical templates.
-3. Set the `Progress.md` frontmatter: `project` = "$ARGUMENTS" (if empty, infer a sensible name from the repository or its remote), `path` = the absolute project path, `status: active`, `progress_schema_version: 1`, plus `sensitivity` and `commit_progress` defaults.
+3. For new notes, set `project` to "$ARGUMENTS" (if empty, infer a sensible name from the repository or its remote). Use `path: .`, `status: active`, `progress_schema_version: 1`, plus `sensitivity` and `commit_progress` defaults.
 4. Write an initial `Resume Snapshot`, `Next Action`, and `Completion Criteria` grounded in the current state of the repository (read README / recent commits as needed).
 5. Never write secrets into the progress files.
 

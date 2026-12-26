@@ -1,6 +1,6 @@
 // A small shell-aware reader for the commit guard. It splits a Bash command into segments at unquoted
 // separators and reads each `git commit` / `git add` for what it would stage. It is not a shell parser:
-// shortcut: variable expansion, aliases and pathspec magic such as `:(glob)**` are not understood, extend if seen.
+// Git resolves pathspecs in the effective working directory. Shell variables and aliases are not expanded here.
 const SEPARATORS = new Set([";", "&", "|", "\n", "(", ")", "{", "}", "`"]);
 const WRAPPERS = new Set(["!", "time", "sudo", "command", "exec", "nohup", "env", "if", "then", "do", "else", "elif", "while", "until"]);
 const OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
@@ -9,7 +9,6 @@ const LONG_COMMIT_OPTIONS_WITH_VALUE = new Set([
 ]);
 // Short commit options whose value is the rest of the token, or the next token when the option ends the group.
 const SHORT_COMMIT_VALUE_OPTIONS = "mFCct";
-const BROAD_PATHSPECS = new Set([".", "./", ":/"]);
 function splitSegments(command) {
     const segments = [];
     let tokens = [];
@@ -33,8 +32,13 @@ function splitSegments(command) {
         if (quote) {
             if (char === quote)
                 quote = null;
-            else if (char === "\\" && quote === '"' && i + 1 < command.length)
-                token += command[++i];
+            // In Bash double quotes, ordinary backslashes (including Windows
+            // directory separators) are literal. Only shell escapes consume them.
+            else if (char === "\\" && quote === '"' && /[\\$"`\n]/.test(command[i + 1])) {
+                const escaped = command[++i];
+                if (escaped !== "\n")
+                    token += escaped;
+            }
             else
                 token += char;
         }
@@ -63,11 +67,8 @@ function splitSegments(command) {
 function isGit(token) {
     return /(^|[\\/])git(\.exe)?$/.test(token);
 }
-function isGlob(token) {
-    return token.includes("*") || token.includes("?");
-}
-function readCommit(args) {
-    const result = { stagesTracked: false, namesProgress: false, broadPathspec: false };
+function readCommit(args, target, adds) {
+    const result = { ...target, stagesTracked: false, adds: [...adds] };
     let valueNext = false;
     let positionalOnly = false;
     for (const arg of args) {
@@ -75,10 +76,7 @@ function readCommit(args) {
             valueNext = false;
         }
         else if (positionalOnly || !arg.startsWith("-")) {
-            if (arg.replace(/\\/g, "/").includes("project-progress"))
-                result.namesProgress = true;
-            else if (BROAD_PATHSPECS.has(arg) || isGlob(arg))
-                result.broadPathspec = true;
+            result.paths.push(arg);
         }
         else if (arg === "--") {
             positionalOnly = true;
@@ -106,25 +104,31 @@ function readCommit(args) {
     }
     return result;
 }
-function readAdd(args) {
-    const result = { broad: false, namesProgress: false };
+function readAdd(args, target) {
+    const result = { ...target, all: false, update: false, force: false };
     let positionalOnly = false;
     for (const arg of args) {
         if (positionalOnly || !arg.startsWith("-")) {
-            if (arg.replace(/\\/g, "/").includes("project-progress"))
-                result.namesProgress = true;
-            else if (BROAD_PATHSPECS.has(arg) || isGlob(arg))
-                result.broad = true;
+            result.paths.push(arg);
         }
         else if (arg === "--") {
             positionalOnly = true;
         }
         else if (arg.startsWith("--")) {
-            if (arg === "--all" || arg === "--update")
-                result.broad = true;
+            if (arg === "--all")
+                result.all = true;
+            if (arg === "--update")
+                result.update = true;
+            if (arg === "--force")
+                result.force = true;
         }
-        else if (/[Au]/.test(arg)) {
-            result.broad = true;
+        else {
+            if (arg.includes("A"))
+                result.all = true;
+            if (arg.includes("u"))
+                result.update = true;
+            if (arg.includes("f"))
+                result.force = true;
         }
     }
     return result;
@@ -138,15 +142,25 @@ export function analyzeGitCommand(command) {
         if (index >= tokens.length || !isGit(tokens[index]))
             continue;
         index++;
+        const directories = [];
+        let uncertainTarget = false;
         while (index < tokens.length && tokens[index].startsWith("-")) {
+            const option = tokens[index];
+            if (option === "-C" && tokens[index + 1])
+                directories.push(tokens[index + 1]);
+            else if (option.startsWith("-C") && option.length > 2)
+                directories.push(option.slice(2));
+            else if (/^--(?:git-dir|work-tree)(?:=|$)/.test(option))
+                uncertainTarget = true;
             index += OPTIONS_WITH_VALUE.has(tokens[index]) ? 2 : 1;
         }
         const subcommand = tokens[index];
         const args = tokens.slice(index + 1);
+        const target = { directories, uncertainTarget, paths: [] };
         if (subcommand === "commit")
-            analysis.commits.push(readCommit(args));
+            analysis.commits.push(readCommit(args, target, analysis.adds));
         else if (subcommand === "add")
-            analysis.adds.push(readAdd(args));
+            analysis.adds.push(readAdd(args, target));
     }
     return analysis;
 }

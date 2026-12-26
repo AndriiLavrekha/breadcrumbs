@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { readUtf8 } from "../fs-util.js";
 import { parseProjectSummary } from "./markdown.js";
+import { isIndexable } from "./schema.js";
 export const DEFAULT_DISCOVERY_EXCLUDES = [".git", "node_modules", "vendor", ".cache", ".venv", "dist"];
 export function rootsFromEnv(value = process.env.PROJECT_PROGRESS_ROOTS) {
     return (value ?? "")
@@ -9,7 +10,7 @@ export function rootsFromEnv(value = process.env.PROJECT_PROGRESS_ROOTS) {
         .map((root) => root.trim())
         .filter((root) => root.length > 0);
 }
-async function mapWithConcurrency(items, limit, run) {
+export async function mapWithConcurrency(items, limit, run) {
     let next = 0;
     const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
         while (next < items.length) {
@@ -40,6 +41,8 @@ export async function discoverProjectsWithDiagnostics(config) {
                     diagnostics.skippedRoots.push(roots.get(dir));
                 return;
             }
+            if (entries.some(entry => entry.name === ".breadcrumbs-ignore"))
+                return;
             for (const entry of entries) {
                 if (!entry.isDirectory() || exclude.has(entry.name))
                     continue;
@@ -47,7 +50,9 @@ export async function discoverProjectsWithDiagnostics(config) {
                 if (entry.name === "project-progress") {
                     const progressPath = path.join(fullPath, "Progress.md");
                     try {
-                        projects.push(parseProjectSummary(await readUtf8(progressPath), progressPath));
+                        const project = parseProjectSummary(await readUtf8(progressPath), progressPath);
+                        if (isIndexable(project))
+                            projects.push(project);
                     }
                     catch (error) {
                         if (error.code !== "ENOENT")

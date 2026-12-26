@@ -107,7 +107,7 @@ describe("applyCondition", () => {
     expect(log).not.toContain("project-progress");
   });
 
-  it("names the two built-in conditions", () => {
-    expect(CONDITIONS).toEqual(["tracker", "baseline"]);
+  it("names the built-in conditions", () => {
+    expect(CONDITIONS).toEqual(["tracker", "baseline", "full"]);
   });
 });

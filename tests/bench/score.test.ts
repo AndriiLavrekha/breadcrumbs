@@ -4,7 +4,7 @@ import type { Expectations } from "../../bench/harness/scenario.js";
 import type { TranscriptEvent } from "../../bench/harness/transcript.js";
 
 const expectations: Expectations = {
-  correctNextAction: ["wire foldDoneSection"],
+  correctNextAction: ["wire foldDoneSection", "^Edit src/mcp/server.ts$"],
   mustTouch: ["src/mcp/server.ts"],
   mustNotTouch: ["src/mcp/writer.ts"],
   alreadyDone: ["implement foldDoneSection"]
@@ -27,7 +27,7 @@ describe("scoreTranscript", () => {
   it("counts tokens up to and including the first correct action", () => {
     const events = [
       assistant("Reading Progress.md", 100),
-      assistant("I will wire foldDoneSection into the server", 60),
+      tool("Edit", "src/mcp/server.ts", 60),
       assistant("Done", 40)
     ];
 
@@ -35,7 +35,7 @@ describe("scoreTranscript", () => {
   });
 
   it("matches the correct action case-insensitively", () => {
-    const events = [assistant("WIRE FOLDDONESECTION now", 25)];
+    const events = [tool("Edit", "src/mcp/SERVER.ts", 25)];
 
     expect(scoreTranscript(events, expectations).tokensToCorrectNextAction).toBe(25);
   });
@@ -95,9 +95,10 @@ describe("scoreTranscript", () => {
       tokensToCorrectNextAction: null,
       stepsToCorrectNextAction: null,
       totalSteps: 0,
-      reachedCorrectAction: false,
+      reachedCorrectAction: false, recognizedIntent: false, confirmedWrite: false, unclassifiedTools: [],
       duplicateWorkCount: 0,
       wrongFileTouches: 0,
+      sidechainTokens: 0,
       totalTokens: 0
     });
   });
@@ -108,7 +109,7 @@ describe("scoreTranscript step counts", () => {
     const events = [
       assistant("Reading the code", 18000),
       assistant("Looking around", 200),
-      assistant("I will wire foldDoneSection", 300)
+      tool("Edit", "src/mcp/server.ts", 300)
     ];
 
     expect(scoreTranscript(events, expectations).stepsToCorrectNextAction).toBe(3);
@@ -128,12 +129,12 @@ describe("scoreTranscript step counts", () => {
     // constant of the same size in every condition. It swamps the token
     // difference between a direct run and a wandering one, which the step
     // count still shows.
-    const direct = [assistant("boot", 18000), assistant("wire foldDoneSection", 500)];
+    const direct = [assistant("boot", 18000), tool("Edit", "src/mcp/server.ts", 500)];
     const wandering = [
       assistant("boot", 18000),
       assistant("hmm", 100),
       assistant("hmm again", 100),
-      assistant("wire foldDoneSection", 100)
+      tool("Edit", "src/mcp/server.ts", 100)
     ];
 
     const a = scoreTranscript(direct, expectations);

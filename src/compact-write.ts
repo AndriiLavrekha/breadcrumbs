@@ -2,8 +2,38 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { applyArchive, COMPACT_FILES, type CompactionPlan, type SourceFile } from "./compact.js";
 import { enqueueWrite, readUtf8, writeTextAtomic } from "./fs-util.js";
+import { parseFrontmatter } from "./mcp/markdown.js";
 import { sha256 } from "./hash.js";
 import { ProgressConflictError, updateArchiveFile, writeFileAtomic } from "./mcp/writer.js";
+
+export class UnsupportedSchemaError extends Error {
+  constructor() {
+    super("Unsupported progress schema. Upgrade Breadcrumbs before editing the notes.");
+  }
+}
+
+function checkSchema(markdown: string) {
+  const version = parseFrontmatter(markdown).progress_schema_version;
+  if (version !== undefined && version !== 1) throw new UnsupportedSchemaError();
+}
+
+export class PendingCompactionError extends Error {
+  constructor() {
+    super("Finish the interrupted compact --write before updating progress.");
+  }
+}
+
+// All cooperating note writers take the receipt lock before a per-file lock.
+// This also protects the gap between publishing the archive and shortening sources.
+export function withProgressWrite<T>(file: string, write: () => Promise<T>): Promise<T> {
+  const receipt = path.join(path.dirname(file), ".breadcrumbs-compact.json");
+  return enqueueWrite(receipt, async () => {
+    if (await optionalText(receipt) !== undefined) throw new PendingCompactionError();
+    const progress = await optionalText(path.join(path.dirname(file), "Progress.md"));
+    if (progress !== undefined) checkSchema(progress);
+    return write();
+  });
+}
 
 interface Receipt {
   before: string | null;
@@ -26,6 +56,7 @@ export async function writeCompaction(
 ): Promise<void> {
   const receiptPath = path.join(dir, ".breadcrumbs-compact.json");
   await enqueueWrite(receiptPath, async () => {
+    checkSchema(sources.get("Progress.md")!.raw);
     const outputs = new Map<string, string>();
     for (const [name, source] of sources) {
       const file = path.join(dir, name);
@@ -43,7 +74,7 @@ export async function writeCompaction(
       name, { before: sha256(sources.get(name)!.raw), after: sha256(output) }
     ]));
     if (pending !== undefined) {
-      const conflict = new Error(`Interrupted compaction: reconcile manual edits with Archive.md and ${receiptPath} before retrying.`);
+      const conflict = new Error(`Interrupted compaction: preserve Archive.md, the source notes and ${receiptPath}. Reconcile any manual edits. Retry with the original CLI version and the same compact options.`);
       if (!receipt?.sources || !receipt.after || (digest !== receipt.after && digest !== receipt.before)) throw conflict;
       for (const name of COMPACT_FILES) {
         const previous = receipt.sources[name];

@@ -5,6 +5,9 @@ export type ProjectStatus = (typeof ALLOWED_STATUSES)[number];
 export type Sensitivity = (typeof ALLOWED_SENSITIVITY)[number];
 
 export interface ProjectSummary {
+  indexProgress?: boolean;
+  gates?: Record<string, string>;
+  handoff?: string;
   progressPath: string;
   project: string;
   status: ProjectStatus;
@@ -19,4 +22,8 @@ export interface ProjectSummary {
   nextAction: string;
   blockers: string;
   lastRuntime: string;
+}
+
+export function isIndexable(project: ProjectSummary): boolean {
+  return project.sensitivity !== "sensitive" && project.indexProgress !== false;
 }

@@ -1,6 +1,6 @@
 # Release Checklist
 
-Follow the [release procedure](AGENTS.md#release-process) and [host checks](MANUAL_TESTING.md). Copy the following checks for each release. Keep final public verification in the handoff so the tagged commit and tested archive stay unchanged.
+Follow the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md#release-process) and [host checks](MANUAL_TESTING.md). Copy the following checks for each release. Keep final public verification in the handoff so the tagged commit and tested archive stay unchanged.
 
 - [ ] Confirm scope, permissions, clean main baseline, unused version, tag and npm dist-tag.
 - [ ] Synchronize all six version fields. Update the notice, badge, installation examples, release notes and host matrix.
@@ -12,6 +12,49 @@ Follow the [release procedure](AGENTS.md#release-process) and [host checks](MANU
 - [ ] Verify the GitHub release flags, latest endpoint, downloaded digests, tagged Hermes skill and public MCP handshake.
 - [ ] Publish the same archive with public access and the intended npm dist-tag when authorized. Verify the public tarball digest and a fresh anonymous install.
 - [ ] Record release links, SHA, checksum, test results and outstanding actions. Clean only disposable files.
+
+## Breadcrumbs v0.12.0-rc.1 candidate
+
+26 December 2026 · Local preparation from `b253cb3` on `release/0.12.0-rc.1`. GitHub and npm reported 0.11.0 as stable. Neither registry nor Git listed the candidate version when checked. No stable branch move, remote push, tag or publication was authorized.
+
+### Review findings
+
+- Reproduced a lock conflict through a directory alias. Writers now coordinate on the physical parent folder. A transfer to an alias of the same handoff is rejected.
+- Reproduced stale consent and handoff cases. Stop rechecks visibility, including note-only turns, and a queued index update reads the current file under the lock. A new prompt does not credit edits already present from another session.
+- Reviewed staged, directory-wide and forced additions of restricted notes. Added coverage for nested projects and paths with spaces.
+- Gate evidence now records the result alongside its timestamp. A later change or missing historical result is flagged. Resume shows deliberate status exceptions. Shared summaries omit the explanation.
+- Retained legacy runtimes keep their compatible managed instructions. Stable-only updates still refuse this prerelease. Complete pending archive moves with the original CLI and options before switching versions.
+
+### Windows CI correction, 26 December 2026
+
+[PR #4, first hosted run](https://github.com/AndriiLavrekha/breadcrumbs/actions/runs/52001592938) passed both Ubuntu jobs. Windows failed two index checks. The short spelling of a regular directory expanded to its long name, which made refresh discard live notes outside configured roots and skip unreadable-file diagnostics.
+
+The same failures reproduced locally with an 8.3 temporary directory. Windows now checks directory components for junctions and links before reading a cached note. The regression checks a valid short path, a junction beneath it and invalid UTF-8. All 110 focused MCP tests passed under a short temporary path. The original archive is superseded. Only the corrected build that passes the release gates is eligible for publication.
+
+### Local results, 26 December 2026
+
+The clean verification worktree ran `npm ci`, build, typecheck, benchmark compilation and the full test suite. Windows Node 24.14.0 passed 879 tests with three POSIX skips. The first run put test fixtures inside an enclosing Git repository and failed five tests requiring a non-Git directory. Moving the fixtures outside Git resolved all five with the tests unchanged.
+
+Ubuntu under WSL used Node 22.22.3 and 24.22.2. Each passed 881 tests with one Windows-only skip. Two builds from empty distribution directories on each version matched all 36 Windows distribution files byte for byte. The benchmark replay reported 23 tokens through step three, 29 main tokens and 700 delegated tokens.
+
+| Check | Claude Code 2.1.358 | Codex 0.180.0 | Antigravity 1.6.4 | Grok Build 1.0.116 | Hermes 1.1.1 |
+| --- | --- | --- | --- | --- | --- |
+| M1 version and tools | PASS | PASS | PARTIAL | PASS | PARTIAL |
+| M2 read, update and read-back | PARTIAL | PARTIAL | PARTIAL | PARTIAL | PARTIAL |
+| M3 consent and opt-out | PARTIAL | PARTIAL | PARTIAL | PARTIAL | NOT TESTED |
+| M4 resume and record | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED | NOT TESTED |
+| M5 private progress | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED | NOT TESTED |
+| H1–H10 lifecycle | PARTIAL | PARTIAL where applicable | N/A | N/A | N/A |
+| H11 hook trust | N/A | NOT TESTED | N/A | N/A | N/A |
+| U1 retained runtime | PARTIAL | PARTIAL | PARTIAL | PARTIAL | NOT TESTED |
+| U2 removal and preservation | PARTIAL | PARTIAL | PASS | PASS | PARTIAL |
+
+- **Automated checks.** The offline distribution test exercised a fresh consumer installation and started the launcher from another directory after removing the temporary npm package and cache. It verified the package manifests, CLI, six MCP tools, guarded write and read-back. The skill URL and project-only package URL were checked against this candidate version.
+- **Real local clients.** Both native marketplaces installed a local extraction in a path containing spaces and listed 0.12.0-rc.1. Both installed servers returned all six tools. Direct hook payloads and MCP calls verified both handoff directions. These were synthetic events. Managed installs for Claude Code, Codex, Antigravity and Grok passed preview, repeated setup, status, rehearsal and removal while preserving the notes and opt-out. Grok and Hermes listed six tools. Antigravity listed the configured server. Hermes used MCP-only setup and a separate handoff rehearsal.
+- **Compatibility.** Actual 0.11.0 Claude and Codex launchers and the 0.10.0 Codex launcher retained their notes, index, instructions and opt-out. The older Codex launcher still worked after enrolling Antigravity and Grok. The prerelease updater refused stable activation. The Ubuntu terminal picker passed default selection, arrows, Space, Enter and cancellation with Escape, q and Ctrl+C.
+- **Outside the local checks.** Hosted CI, signed-in M2–M5, host-dispatched H1–H11, renewed hook trust and the remote Hermes skill remain unverified. Project-only and remote skill URLs need the public assets or tag. No model sessions or trust grants took place.
+
+These results describe the candidate before appending this evidence. The final package must repeat packaged acceptance and have a separately recorded SHA-256 before any publication.
 
 ## Breadcrumbs v0.11.0 stable
 
@@ -32,7 +75,7 @@ Windows, 2026-12-15. The first run inherited a manual discovery root. Clearing t
 
 - Claude Code 2.1.347 and Codex CLI 0.177.4 installed the native candidate and listed 0.11.0. Both plugin servers returned the exact six tools and passed direct refresh, read, update, gate, read-back and index checks. Managed installs passed doctor. Automated hook checks cover adapters, consent and privacy. No signed-in sessions or new trust grants.
 - Antigravity CLI 1.5.31 listed the enabled local launcher. Grok Build 1.0.112 listed all six tools through `grok mcp list-tools breadcrumbs`. Both passed managed install verification. With 0.10.0 active, both installed and uninstalled without replacing the original launcher. The original CLI remained usable and progress and opt-out data survived.
-- Hermes coverage used a fake runner to check the tagged skill URL and [automated lifecycle checks](tests/mcp/cli.test.ts). No live Hermes release session. The shared server and [offline package tests](tests/plugin/distribution.test.ts) cover MCP independently of host interaction. No host model conversations were run.
+- Hermes coverage used a fake runner to check the tagged skill URL and [automated lifecycle checks](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.11.0/tests/mcp/cli.test.ts). No live Hermes release session. The shared server and [offline package tests](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.11.0/tests/plugin/distribution.test.ts) cover MCP independently of host interaction. No host model conversations were run.
 
 ## Breadcrumbs v0.10.0 stable
 
@@ -51,7 +94,7 @@ Windows release checks, 2026-12-14. Claude Code 2.1.346 and Codex CLI 0.177.3 in
 | U1 upgrade keeps data | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
 | U2 uninstall keeps data | PARTIAL | PARTIAL | NOT TESTED | NOT TESTED |
 
-The automated suite passed 703 tests on Windows with three POSIX-only skips. It covers hook adapters, opt-out, legacy config preservation, installation, offline startup and removal. Antigravity and Hermes share the tested MCP runtime. Neither host ran a live 0.10.0 session. A fake Hermes runner confirmed the tagged v0.10.0 skill URL. The earlier isolated Hermes check used 0.9.0 and could not establish the host version. See [host capabilities](docs/host-capabilities.md).
+The automated suite passed 703 tests on Windows with three POSIX-only skips. It covers hook adapters, opt-out, legacy config preservation, installation, offline startup and removal. Antigravity and Hermes share the tested MCP runtime. Neither host ran a live 0.10.0 session. A fake Hermes runner confirmed the tagged v0.10.0 skill URL. The earlier isolated Hermes check used 0.9.0 and could not establish the host version. See [host capabilities](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.11.0/docs/host-capabilities.md).
 
 The new marketplace branch initially points to the CI-verified v0.9.0 tag. The release advances it only after Windows and Ubuntu CI pass for the tagged commit.
 

@@ -1,20 +1,30 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, readUtf8 } from "../fs-util.js";
+import { pathExists, readUtf8, writeTextAtomic } from "../fs-util.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bodyHash, sha256 } from "../hash.js";
-import { readProjectIndex, samePath, upsertIndexedProject } from "../mcp/index.js";
-import { extractSection, isKnownRuntimeValue, parseFrontmatter, parseProjectSummary, renderLastRuntime } from "../mcp/markdown.js";
+import { withProgressWrite } from "../compact-write.js";
+import { upsertIndexedProject } from "../mcp/index.js";
+import { extractSection, isKnownRuntimeValue, parseFrontmatter, splitLinesWithEndings } from "../mcp/markdown.js";
 import { replaceFrontmatterValue, writeFileAtomic } from "../mcp/writer.js";
-import { readProjectTrackingState, setProjectTrackingState } from "../project-state.js";
-// defaultGitRunner's implementation lives in checkpoint.ts, not here.
-import { defaultGitRunner as git, readCheckpoint, resolveDrift } from "./checkpoint.js";
-import { renderDrift, renderGates } from "./checkpoint-render.js";
+import { normalizeProjectPath, readProjectTrackingState, setProjectTrackingState } from "../project-state.js";
+import { buildResume } from "../resume.js";
+import { defaultGitRunner as git, readCheckpoint } from "./checkpoint.js";
+import { renderGates } from "./checkpoint-render.js";
+import { saveTreeHint } from "./drift.js";
+import { progressPathFor, resolveProjectRoot } from "./project-root.js";
 import { checkFreshness } from "./freshness.js";
 import { analyzeGitCommand } from "./git-command.js";
 import { CLEAN_TREE, committedSince, headReflogSize, treeFingerprint } from "./work-evidence.js";
 import { checkProgressHealth, EDIT_HINT, summarizeProblems, validateProgressFile } from "./validator.js";
+function pendingCompaction(file) {
+    return pathExists(path.join(path.dirname(file), ".breadcrumbs-compact.json"));
+}
+function recoveryWarning() {
+    const systemMessage = "[project-progress] Unfinished archive move. Resolve compact before updating notes.";
+    return { code: 0, stdout: emitJson({ systemMessage }) };
+}
 async function initializationGuidance(cwd, hookEventName) {
     const progressPath = progressPathFor(cwd);
     if (await pathExists(progressPath))
@@ -22,6 +32,8 @@ async function initializationGuidance(cwd, hookEventName) {
     const state = await bestEffortReadProjectState(cwd);
     if (state === "opted-out")
         return { code: 0 };
+    if (await pendingCompaction(progressPath))
+        return recoveryWarning();
     const statusLine = state === "opted-in" || state === "initialized"
         ? "This project previously opted in to Breadcrumbs, but `project-progress/Progress.md` is missing."
         : "This project is not initialized with Breadcrumbs.";
@@ -33,37 +45,34 @@ async function initializationGuidance(cwd, hookEventName) {
                 additionalContext: [
                     `${statusLine} For multi-step feature, investigation, refactor, debugging, deployment, release, or setup work, ask exactly:`,
                     "\"This project is not initialized with Breadcrumbs. Do you want me to create `project-progress/` here?\"",
-                    "Only initialize after the user says yes. If the user says no, record a per-project opt-out with `breadcrumbs state set . --state opted-out`.",
+                    `Only initialize after the user says yes. Use \`${bundledCli()} init . --project "<name>"\`. If the user says no, record a per-project opt-out with \`${bundledCli()} state set . --state opted-out\`.`,
                     "Do not ask for trivial one-off or read-only tasks. Do not create files from hooks. Never write secrets to progress files."
                 ].join("\n")
             }
         })
     };
 }
-function progressPathFor(cwd) {
-    return path.join(cwd, "project-progress", "Progress.md");
-}
 function sessionStateDir() {
     return path.join(os.tmpdir(), "awesome-progress-tracker", "sessions");
 }
-function sessionStatePath(sessionId) {
-    const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
-    return path.join(sessionStateDir(), `${safe}.json`);
+function sessionStatePath(cwd, sessionId) {
+    const key = sha256(JSON.stringify([normalizeProjectPath(cwd), sessionId]));
+    return path.join(sessionStateDir(), key + ".json");
 }
-async function readSessionState(sessionId) {
+async function readSessionState(cwd, sessionId) {
     if (!sessionId)
         return {};
     try {
-        const raw = await fs.readFile(sessionStatePath(sessionId), "utf-8");
+        const raw = await fs.readFile(sessionStatePath(cwd, sessionId), "utf-8");
         return JSON.parse(raw);
     }
     catch {
         return {};
     }
 }
-async function writeSessionState(sessionId, state) {
+async function writeSessionState(cwd, sessionId, state) {
     await fs.mkdir(sessionStateDir(), { recursive: true });
-    await fs.writeFile(sessionStatePath(sessionId), JSON.stringify(state), "utf-8");
+    await writeTextAtomic(sessionStatePath(cwd, sessionId), JSON.stringify(state));
 }
 const SESSION_STATE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 // Nothing else deletes these files and Windows does not clean %TEMP% by itself.
@@ -86,38 +95,51 @@ async function pruneSessionState(now = Date.now()) {
 function currentHead(cwd) {
     return git(cwd, ["rev-parse", "HEAD"])?.trim() || undefined;
 }
-// A Progress.md without a handoff key (a fresh init) counts as clean.
-async function readHandoffFields(progressPath) {
-    try {
-        const frontmatter = parseFrontmatter(await fs.readFile(progressPath, "utf-8"));
-        const sessionId = frontmatter.session_id ? String(frontmatter.session_id) : undefined;
-        return { handoff: typeof frontmatter.handoff === "string" ? frontmatter.handoff : "clean", sessionId };
+// Keep the effective (last) line, matching the frontmatter parser and writer.
+function fieldIndex(lines, key) {
+    let index = -1;
+    for (let i = 1; i < lines.length && lines[i].trim() !== "---"; i++) {
+        if (lines[i].split(":", 1)[0].trim() === key)
+            index = i;
     }
-    catch {
-        return { handoff: "clean" };
-    }
+    return index;
+}
+function handoffFields(markdown) {
+    const lines = splitLinesWithEndings(markdown);
+    return { handoff: lines[fieldIndex(lines, "handoff")], session_id: lines[fieldIndex(lines, "session_id")] };
+}
+function restoreField(markdown, key, original) {
+    const lines = splitLinesWithEndings(markdown);
+    const index = fieldIndex(lines, key);
+    if (index >= 0)
+        lines[index] = original ?? "";
+    return lines.join("");
 }
 // Returns false when this start only repeats one already recorded: Claude Code re-runs SessionStart after
 // compaction (source "compact"), and that must not reset the baseline Stop compares Progress.md against.
 // Docs do not say whether session_id survives compaction; a new id simply gets a fresh baseline.
-async function recordSessionStart(sessionId, cwd, source, atStart, tracked) {
+async function recordSessionStart(sessionId, cwd, source, markdown, pending) {
     if (!sessionId)
         return true;
     try {
         if (source === "compact") {
-            const existing = await readSessionState(sessionId);
-            if (existing.startedAt && existing.cwd === cwd)
+            const existing = await readSessionState(cwd, sessionId);
+            if (existing.startedAt)
                 return false;
         }
-        await writeSessionState(sessionId, {
+        await writeSessionState(cwd, sessionId, {
             startedAt: new Date().toISOString(),
             cwd,
             headAtStart: currentHead(cwd),
             // Stop does nothing without Progress.md, so skip the git scans there; a project initialized mid-session
             // falls back to comparing HEAD and a clean tree.
-            ...(tracked ? { reflogBytesAtStart: await headReflogSize(cwd), treeAtStart: await treeFingerprint(cwd) } : {}),
-            handoffAtStart: atStart.handoff,
-            sessionIdAtStart: atStart.sessionId
+            open: !pending,
+            ...(markdown === undefined ? {} : {
+                reflogBytesAtStart: await headReflogSize(cwd),
+                treeAtStart: await treeFingerprint(cwd),
+                original: handoffFields(markdown),
+                bodyHash: bodyHash(markdown)
+            })
         });
     }
     catch {
@@ -125,21 +147,11 @@ async function recordSessionStart(sessionId, cwd, source, atStart, tracked) {
     }
     return true;
 }
-async function bestEffortRecordBodyHash(sessionId, markdown) {
-    if (!sessionId)
-        return;
-    try {
-        const state = await readSessionState(sessionId);
-        await writeSessionState(sessionId, { ...state, bodyHash: bodyHash(markdown) });
-    }
-    catch {
-        // best effort only
-    }
-}
 async function bestEffortSetProjectState(cwd, state) {
     try {
         // Every SessionStart would otherwise rewrite the shared state file for no change.
-        if ((await readProjectTrackingState(cwd)).state === state)
+        const previous = (await readProjectTrackingState(cwd)).state;
+        if (previous === state || previous === "opted-out")
             return;
         await setProjectTrackingState(cwd, state);
     }
@@ -147,14 +159,11 @@ async function bestEffortSetProjectState(cwd, state) {
         // best effort only
     }
 }
-// project-state.json already remembers every project a session has seen; the MCP index is a separate file,
-// so without this a project only shows up in list_projects if PROJECT_PROGRESS_ROOTS happens to cover it.
-// Avoid rewriting the shared index for a project that is already known.
-async function bestEffortIndexProject(progressPath, markdown) {
+// Reconcile hand edits and privacy changes even on a notes-only or stale turn.
+// The index deduplicates unchanged summaries.
+async function bestEffortIndexProject(progressPath) {
     try {
-        if ((await readProjectIndex()).projects.some((project) => samePath(project.progressPath, progressPath)))
-            return;
-        await upsertIndexedProject(parseProjectSummary(markdown, progressPath));
+        await upsertIndexedProject(progressPath);
     }
     catch {
         // best effort only
@@ -165,7 +174,9 @@ async function bestEffortReadProjectState(cwd) {
         return (await readProjectTrackingState(cwd)).state;
     }
     catch {
-        return "unknown";
+        // Unknown means a new project. Unreadable state may contain an opt-out,
+        // so suspend tracking without writing a preference or disabling policy checks.
+        return "opted-out";
     }
 }
 async function readForHandoff(progressPath) {
@@ -175,14 +186,23 @@ async function readForHandoff(progressPath) {
         throw new Error("Missing progress frontmatter.");
     return markdown;
 }
-async function bestEffortMarkHandoff(progressPath, sessionId) {
+// Changing even a single metadata line would invalidate the source hashes
+// in an interrupted compaction. Check under the same lock as compact --write.
+async function writeHandoff(progressPath, before, after) {
+    if (before === after)
+        return;
+    await withProgressWrite(progressPath, () => writeFileAtomic(progressPath, after, sha256(before)));
+}
+async function bestEffortMarkHandoff(progressPath, sessionId, expected) {
     if (!sessionId)
         return;
     try {
         const markdown = await readForHandoff(progressPath);
+        if (markdown !== expected)
+            return;
         let updated = replaceFrontmatterValue(markdown, "handoff", "interrupted");
         updated = replaceFrontmatterValue(updated, "session_id", sessionId);
-        await writeFileAtomic(progressPath, updated, sha256(markdown));
+        await writeHandoff(progressPath, markdown, updated);
     }
     catch {
         // Best effort only: a handoff write must never fail a session.
@@ -199,17 +219,19 @@ export function providerFromArgv(argv) {
         return undefined;
     return normalizeProviderSlug(argv[index + 1]);
 }
-async function bestEffortRecordSessionEnd(cwd, progressPath, sessionId, provider) {
+async function bestEffortRecordSessionEnd(cwd, progressPath, sessionId, markdown, tree, provider) {
     try {
-        const markdown = await readForHandoff(progressPath);
-        const expectedHash = sha256(markdown);
+        if (await readForHandoff(progressPath) !== markdown)
+            return false;
         let updated = replaceFrontmatterValue(markdown, "handoff", "clean");
         updated = replaceFrontmatterValue(updated, "session_id", sessionId);
         const fields = readCheckpoint(cwd, new Date());
         if (fields) {
             updated = replaceFrontmatterValue(updated, "base_commit", fields.base_commit);
             updated = replaceFrontmatterValue(updated, "base_branch", fields.base_branch);
-            updated = replaceFrontmatterValue(updated, "worktree_dirty", String(fields.worktree_dirty));
+            updated = fields.worktree_dirty === undefined
+                ? restoreField(updated, "worktree_dirty")
+                : replaceFrontmatterValue(updated, "worktree_dirty", String(fields.worktree_dirty));
             updated = replaceFrontmatterValue(updated, "checkpoint_at", fields.checkpoint_at);
         }
         const slug = normalizeProviderSlug(provider);
@@ -220,23 +242,15 @@ async function bestEffortRecordSessionEnd(cwd, progressPath, sessionId, provider
         // writer (e.g. an MCP update_project_progress call) raced us and won.
         // That is the correct outcome to swallow: their content is newer and
         // must not be clobbered by our stamp.
-        await writeFileAtomic(progressPath, updated, expectedHash);
+        await writeHandoff(progressPath, markdown, updated);
+        if (fields)
+            await saveTreeHint(cwd, fields.base_commit, fields.checkpoint_at, tree).catch(() => undefined);
         return true;
     }
     catch {
         // Best effort only: a recording failure must never fail a session.
         return false;
     }
-}
-// null means git could not be inspected; callers that guard something must not read that as "nothing staged".
-function stagedFiles(cwd) {
-    const out = git(cwd, ["diff", "--cached", "--name-only"]);
-    if (out === null)
-        return null;
-    return out
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
 }
 function emitJson(value) {
     return JSON.stringify(value);
@@ -248,12 +262,15 @@ function boundedContext(value, maxLength) {
 }
 // Built from this file's location so it works for plugin installs, where the
 // awesome-progress-tracker binary is usually not on PATH.
-function compactCommand(cwd) {
+function bundledCli() {
     const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "cli.js");
+    return `node "${cli}"`;
+}
+function compactCommand(cwd) {
     // A trailing separator before the closing quote would escape it on Windows.
     const trimmed = cwd.replace(/[\\/]+$/, "");
     const dir = trimmed === "" || trimmed.endsWith(":") ? `${cwd.slice(0, trimmed.length + 1)}.` : trimmed;
-    return `node "${cli}" compact "${dir}"`;
+    return `${bundledCli()} compact "${dir}"`;
 }
 async function bestEffortHealth(progressPath) {
     try {
@@ -267,73 +284,71 @@ async function bestEffortHealth(progressPath) {
     }
 }
 export async function handleSessionStart(event) {
-    const cwd = event.cwd ?? process.cwd();
+    const cwd = await resolveProjectRoot(event.cwd ?? process.cwd());
+    if (await bestEffortReadProjectState(cwd) === "opted-out")
+        return { code: 0 };
     const progressPath = progressPathFor(cwd);
     await pruneSessionState();
-    const tracked = await pathExists(progressPath);
-    const fresh = await recordSessionStart(event.session_id, cwd, event.source, await readHandoffFields(progressPath), tracked);
-    if (!tracked) {
+    const markdown = await pathExists(progressPath) ? await fs.readFile(progressPath, "utf-8") : undefined;
+    const pending = await pendingCompaction(progressPath);
+    const fresh = await recordSessionStart(event.session_id, cwd, event.source, markdown, pending);
+    if (markdown === undefined) {
         return await initializationGuidance(cwd, "SessionStart");
     }
     await bestEffortSetProjectState(cwd, "initialized");
-    const markdown = await fs.readFile(progressPath, "utf-8");
-    await bestEffortIndexProject(progressPath, markdown);
-    if (fresh)
-        await bestEffortRecordBodyHash(event.session_id, markdown);
+    await bestEffortIndexProject(progressPath);
+    const resume = await buildResume(markdown, progressPath, undefined, { resumeSnapshot: 800, nextAction: 300, blockers: 200 });
     const frontmatter = parseFrontmatter(markdown);
     const lines = [
-        "This project uses Breadcrumbs. `project-progress/Progress.md` is the canonical " +
-            "resume source: read it before changing project files, and update Progress.md (Resume Snapshot, " +
-            "Next Action, Blockers) before finishing meaningful work.",
+        pending ? "Keep project-progress/ unchanged until archive recovery is complete." :
+            "This project uses Breadcrumbs. `project-progress/Progress.md` is the canonical " +
+                "resume source: read it before changing project files, and update Progress.md (Resume Snapshot, " +
+                "Next Action, Blockers) before finishing meaningful work.",
         `Project: ${frontmatter.project ?? "(unknown)"} | Status: ${frontmatter.status ?? "?"} | Updated: ${frontmatter.updated ?? "?"}`
     ];
-    const runtime = renderLastRuntime(frontmatter);
+    const runtime = resume.lastRuntime;
     if (runtime)
         lines.push(`\n${runtime}`);
-    const health = await bestEffortHealth(progressPath);
+    if (resume.statusException)
+        lines.push(`\nStatus exception: ${resume.statusException}`);
+    const health = pending ? [] : await bestEffortHealth(progressPath);
     if (health.length > 0) {
         const command = health.some((finding) => finding.remedy === "compact") ? ` — run ${compactCommand(cwd)}` : "";
         const edit = health.some((finding) => finding.remedy === "edit") ? EDIT_HINT : "";
         lines.push(`\nProgress health: ${boundedContext(health.map((finding) => finding.message).join("; "), 300)}${command}${edit}`);
     }
-    // Drift is pushed before Resume Snapshot/Next Action/Blockers so the agent
-    // is warned that the recorded state may be stale before it absorbs that
-    // state, not after.
-    const baseCommit = typeof frontmatter.base_commit === "string" ? frontmatter.base_commit : "";
-    if (baseCommit) {
-        const status = resolveDrift(cwd, baseCommit);
-        if (status) {
-            // renderDrift is self-bounding to MAX_DRIFT_LENGTH: it trims its own file
-            // list to fit and never sheds prose. Do NOT wrap it in boundedContext —
-            // that truncates from the end, which would cut the closing instruction
-            // and keep the file names, exactly backwards.
-            const drift = renderDrift(status, baseCommit);
-            if (drift)
-                lines.push(`\n${drift}`);
-        }
-    }
+    // Warn before injecting any action that may be stale.
+    for (const warning of resume.warnings)
+        lines.push("\n" + warning);
     // After compaction the interrupted mark is this very session's own, not a predecessor's.
     const ownMark = !fresh && frontmatter.session_id === event.session_id;
     if (frontmatter.handoff === "interrupted" && !ownMark) {
         const previous = frontmatter.session_id ? String(frontmatter.session_id) : "(unknown)";
-        lines.push(`\nPrevious session ${previous} ended without a clean handoff. ` +
-            "Progress.md may predate uncommitted work in the tree.");
+        const active = (await readSessionState(cwd, previous)).open;
+        lines.push(active
+            ? "\nAnother session may still be active. Confirm ownership and inspect changes before acting."
+            : `\nPrevious session ${boundedContext(previous, 100)} ended without a clean handoff. Progress.md may predate uncommitted work in the tree.`);
     }
-    const resume = extractSection(markdown, "Resume Snapshot");
-    const next = extractSection(markdown, "Next Action");
-    const blockers = extractSection(markdown, "Blockers");
-    if (resume)
-        lines.push(`\nResume Snapshot:\n${boundedContext(resume, 800)}`);
-    if (next)
-        lines.push(`\nNext Action:\n${boundedContext(next, 300)}`);
-    if (blockers && blockers.trim() && blockers.trim().toLowerCase() !== "none.") {
-        lines.push(`\nBlockers:\n${boundedContext(blockers, 200)}`);
+    const acknowledged = !fresh && (await readSessionState(cwd, event.session_id)).acknowledgedSnapshot;
+    if (acknowledged && acknowledged === sha256(extractSection(markdown, "Resume Snapshot"))) {
+        lines.push("\nResume Snapshot unchanged since the last checkpoint.");
     }
+    else if (resume.resumeSnapshot && !resume.resumeSnapshot.includes("Replace this paragraph with a 150-300 word summary")) {
+        lines.push("\nResume Snapshot:\n" + resume.resumeSnapshot);
+    }
+    if (resume.nextAction && resume.nextAction !== "Replace this sentence with the single best next action.") {
+        lines.push("\nNext Action:\n" + resume.nextAction);
+    }
+    if (resume.blockers && resume.blockers.trim().toLowerCase() !== "none.") {
+        lines.push("\nBlockers:\n" + resume.blockers);
+    }
+    if (resume.truncatedFields.length)
+        lines.push("Read truncated sections in full before acting.");
     const gates = renderGates(frontmatter);
     if (gates)
         lines.push(`\n${gates}`);
-    if (fresh)
-        await bestEffortMarkHandoff(progressPath, event.session_id);
+    if (fresh && !pending)
+        await bestEffortMarkHandoff(progressPath, event.session_id, markdown);
     return {
         code: 0,
         stdout: emitJson({
@@ -345,7 +360,26 @@ export async function handleSessionStart(event) {
     };
 }
 export async function handleUserPromptSubmit(event) {
-    return await initializationGuidance(event.cwd ?? process.cwd(), "UserPromptSubmit");
+    const cwd = await resolveProjectRoot(event.cwd ?? process.cwd());
+    const progressPath = progressPathFor(cwd);
+    if (!(await pathExists(progressPath)))
+        return await initializationGuidance(cwd, "UserPromptSubmit");
+    // Keep the work baseline across turns. A note edited by another worker
+    // before this prompt cannot acknowledge work done after it.
+    const id = event.session_id;
+    if (!id || await bestEffortReadProjectState(cwd) === "opted-out")
+        return { code: 0 };
+    if (await pendingCompaction(progressPath))
+        return recoveryWarning();
+    const state = await readSessionState(cwd, id);
+    if (state.startedAt && !state.open) {
+        const markdown = await fs.readFile(progressPath, "utf-8");
+        if (canAcknowledge(markdown, state, id)) {
+            await writeSessionState(cwd, id, { ...state, original: handoffFields(markdown), bodyHash: bodyHash(markdown), open: true });
+            await bestEffortMarkHandoff(progressPath, id, markdown);
+        }
+    }
+    return { code: 0 };
 }
 function denyCommit(reason) {
     return {
@@ -362,49 +396,85 @@ function denyCommit(reason) {
 // Loose gate, kept from before the strict classifier: it only ever gates the staged-files check, which denies
 // real staged progress files and nothing else, so it cannot conflict with ADR 0009's "confidently classified" rule.
 const LOOSE_COMMIT = /\bgit\b[\s\S]*\bcommit\b(?![\w-])/;
+// Git resolves each pathspec relative to that invocation's -C target. Porcelain
+// always reports paths relative to the worktree root, even for nested trackers.
+function progressCommitPaths(cwd, target, root, commit) {
+    const files = new Map();
+    function collect(dir, paths, scope, force = false) {
+        const pathspecs = paths.length ? paths : [":(top,glob)**/project-progress/**"];
+        const untracked = scope === "all" ? "--untracked-files=all" : "--untracked-files=no";
+        const ignored = force && scope === "all" ? ["--ignored"] : [];
+        const output = git(dir, ["status", "--porcelain", "-z", untracked, ...ignored, "--", ...pathspecs]);
+        if (output === null)
+            throw new Error("Cannot inspect Git paths");
+        const entries = output.split("\0");
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry[0] === "R" || entry[0] === "C")
+                i++;
+            const staged = entry[0] !== " " && entry[0] !== "?" && entry[0] !== "!";
+            const file = entry.slice(3);
+            if ((scope !== "staged" || staged) && /(?:^|\/)project-progress\//.test(file))
+                files.set(file, staged);
+        }
+    }
+    collect(root, [], commit?.stagesTracked ? "tracked" : "staged");
+    if (commit?.paths.length)
+        collect(target, commit.paths, "tracked");
+    for (const add of commit?.adds ?? []) {
+        if (!add.paths.length && !add.all && !add.update)
+            continue;
+        if (add.uncertainTarget)
+            throw new Error("Cannot resolve Git add target");
+        const dir = path.resolve(cwd, ...add.directories);
+        if (dir !== target) {
+            const addRoot = git(dir, ["rev-parse", "--show-toplevel"])?.trimEnd();
+            if (!addRoot)
+                throw new Error("Cannot inspect Git add target");
+            if (normalizeProjectPath(addRoot) !== normalizeProjectPath(root))
+                continue;
+        }
+        collect(dir, add.paths, add.update ? "tracked" : "all", add.force);
+    }
+    return files;
+}
 export async function handlePreCommit(event) {
     const cwd = event.cwd ?? process.cwd();
     const command = event.tool_input?.command ?? "";
-    const { commits, adds } = analyzeGitCommand(command);
+    const { commits } = analyzeGitCommand(command);
     const strict = commits.length > 0;
     if (!strict && !LOOSE_COMMIT.test(command))
         return { code: 0 };
-    const progressPath = progressPathFor(cwd);
-    if (!(await pathExists(progressPath)))
-        return { code: 0 };
-    // ADR 0009: for a confidently classified commit, anything we cannot verify blocks the commit.
-    // runHook turns every throw into "allow", so failures must be caught here.
     try {
-        const frontmatter = parseFrontmatter(await fs.readFile(progressPath, "utf-8"));
-        const restricted = frontmatter.commit_progress === false || frontmatter.sensitivity === "sensitive";
-        if (!restricted)
-            return { code: 0 };
-        const why = frontmatter.commit_progress === false ? "commit_progress: false" : "sensitivity: sensitive";
-        const cannotInspect = `Breadcrumbs could not inspect git, and Progress.md declares ${why}. ` +
-            "Fix the repository state or change the policy in Progress.md, then retry the commit.";
-        const staged = stagedFiles(cwd);
-        if (staged === null)
-            return strict ? denyCommit(cannotInspect) : { code: 0 };
-        if (staged.some((file) => file.replace(/\\/g, "/").includes("project-progress/"))) {
-            return denyCommit(`project-progress files are staged but Progress.md declares ${why}. ` +
-                "Unstage them with `git restore --staged project-progress/` before committing, " +
-                "or change the policy in Progress.md if sharing is intended.");
-        }
-        if (!strict)
-            return { code: 0 };
-        // Nothing is staged yet, but this same command may stage the progress files itself.
-        const stagesEverything = adds.some((add) => add.broad || add.namesProgress) || commits.some((commit) => commit.namesProgress);
-        const stagesTracked = commits.some((commit) => commit.stagesTracked || commit.broadPathspec);
-        if (stagesEverything || stagesTracked) {
-            const porcelain = git(cwd, ["status", "--porcelain", "--", "project-progress"]);
-            if (porcelain === null)
-                return denyCommit(cannotInspect);
-            const changes = porcelain.split(/\r?\n/).filter((line) => line.trim().length > 0);
-            // `commit -a` never adds untracked files; `git add -A` and explicit paths do.
-            const wouldStage = stagesEverything ? changes : changes.filter((line) => !line.startsWith("??"));
-            if (wouldStage.length > 0) {
-                return denyCommit(`This command would commit project-progress files, but Progress.md declares ${why}. ` +
-                    "Commit specific paths instead of -a / git add -A, or change the policy in Progress.md if sharing is intended.");
+        for (const commit of strict ? commits : [undefined]) {
+            const target = path.resolve(cwd, ...(commit?.directories ?? []));
+            if (commit?.uncertainTarget || !(await pathExists(target))) {
+                return denyCommit("Breadcrumbs could not resolve the Git target. Run the commit from the intended worktree.");
+            }
+            const notes = progressPathFor(await resolveProjectRoot(target));
+            // Failing to read the effective policy is distinct from having no policy.
+            if (strict && await pathExists(notes))
+                await readUtf8(notes);
+            const root = git(target, ["rev-parse", "--show-toplevel"])?.trimEnd();
+            if (!root) {
+                if (strict && (commit?.directories.length || await pathExists(notes))) {
+                    return denyCommit("Breadcrumbs could not inspect git. Verify the target and progress policy before committing.");
+                }
+                continue;
+            }
+            for (const [file, staged] of progressCommitPaths(cwd, target, root, commit)) {
+                const marker = file.lastIndexOf("project-progress/");
+                const progressPath = progressPathFor(path.join(root, file.slice(0, marker)));
+                if (!(await pathExists(progressPath)))
+                    continue;
+                const fields = parseFrontmatter(await readUtf8(progressPath));
+                const why = fields.commit_progress === false ? "commit_progress: false"
+                    : fields.sensitivity === "sensitive" ? "sensitivity: sensitive" : undefined;
+                if (!why)
+                    continue;
+                return denyCommit(staged
+                    ? `project-progress files are staged but ${progressPath} declares ${why}. Unstage them before committing.`
+                    : `This command would commit project-progress files, but ${progressPath} declares ${why}. Commit specific paths instead of -a / git add -A.`);
             }
         }
         return { code: 0 };
@@ -417,20 +487,24 @@ export async function handlePreCommit(event) {
     }
 }
 export async function handlePreEdit(event) {
-    const cwd = event.cwd ?? process.cwd();
+    const cwd = await resolveProjectRoot(event.cwd ?? process.cwd());
+    if (await bestEffortReadProjectState(cwd) === "opted-out")
+        return { code: 0 };
     const progressPath = progressPathFor(cwd);
     if (!(await pathExists(progressPath)))
         return { code: 0 };
+    if (await pendingCompaction(progressPath))
+        return recoveryWarning();
     const filePath = event.tool_input?.file_path ?? "";
     const normalized = filePath.replace(/\\/g, "/");
     if (normalized.includes("/project-progress/") || normalized.startsWith("project-progress/")) {
         return { code: 0 };
     }
-    const state = await readSessionState(event.session_id);
+    const state = await readSessionState(cwd, event.session_id);
     if (state.editReminderShown)
         return { code: 0 };
     if (event.session_id) {
-        await writeSessionState(event.session_id, { ...state, editReminderShown: true });
+        await writeSessionState(cwd, event.session_id, { ...state, editReminderShown: true });
     }
     return {
         code: 0,
@@ -450,31 +524,40 @@ async function progressBodyChanged(progressPath, startHash) {
         return false;
     }
 }
-// SessionStart marks the handoff interrupted. A session that did nothing puts back what was there, but only
-// while that mark is still this session's own: another session may have ended clean since.
-async function bestEffortRestoreHandoff(progressPath, state, sessionId) {
-    if (!sessionId || !state.handoffAtStart)
+// A read-only turn can put the old marker back. A later turn may claim it
+// only if it still matches that exact pair. Never clear a newer owner's mark.
+function canAcknowledge(markdown, state, sessionId) {
+    const fields = parseFrontmatter(markdown);
+    if (String(fields.session_id ?? "") === sessionId)
+        return true;
+    if (!state.original)
+        return !fields.session_id;
+    if (state.open && fields.session_id)
+        return false;
+    const current = handoffFields(markdown);
+    return current.handoff === state.original.handoff && current.session_id === state.original.session_id;
+}
+async function restoreHandoff(progressPath, markdown, state, sessionId) {
+    if (!state.original || !state.open)
         return;
-    try {
-        const markdown = await readForHandoff(progressPath);
-        const frontmatter = parseFrontmatter(markdown);
-        if (frontmatter.handoff !== "interrupted" || String(frontmatter.session_id) !== sessionId)
-            return;
-        let restored = replaceFrontmatterValue(markdown, "handoff", state.handoffAtStart);
-        restored = replaceFrontmatterValue(restored, "session_id", state.sessionIdAtStart ?? "");
-        await writeFileAtomic(progressPath, restored, sha256(markdown));
-    }
-    catch {
-        // best effort only
-    }
+    const fields = parseFrontmatter(markdown);
+    if (fields.handoff !== "interrupted" || String(fields.session_id) !== sessionId)
+        return;
+    let restored = restoreField(markdown, "handoff", state.original.handoff);
+    restored = restoreField(restored, "session_id", state.original.session_id);
+    await writeHandoff(progressPath, markdown, restored);
 }
 export async function handleStop(event, options = {}) {
     const { allowBlock = true } = options;
-    const cwd = event.cwd ?? process.cwd();
+    const cwd = await resolveProjectRoot(event.cwd ?? process.cwd());
+    if (await bestEffortReadProjectState(cwd) === "opted-out")
+        return { code: 0 };
     const progressPath = progressPathFor(cwd);
     if (!(await pathExists(progressPath)))
         return { code: 0 };
-    const sessionState = await readSessionState(event.session_id);
+    if (await pendingCompaction(progressPath))
+        return recoveryWarning();
+    const sessionState = await readSessionState(cwd, event.session_id);
     // Only nudge when the session did work, so read-only sessions are never nagged. Work is a commit written
     // since start or an uncommitted tree outside project-progress/ that differs from the one at start. Without
     // git there is no other evidence, so an edited Progress.md body counts there; in a git repo a progress-only
@@ -487,14 +570,13 @@ export async function handleStop(event, options = {}) {
     const tree = await treeFingerprint(cwd);
     const treeChanged = tree !== undefined && tree !== (sessionState.treeAtStart ?? CLEAN_TREE);
     const bodyChanged = !head && (await progressBodyChanged(progressPath, sessionState.bodyHash));
-    if (!madeCommits && !treeChanged && !bodyChanged) {
-        await bestEffortRestoreHandoff(progressPath, sessionState, event.session_id);
-        return { code: 0 };
-    }
+    const worked = madeCommits || treeChanged || bodyChanged;
     const warnings = [];
-    let stale = true;
+    const markdown = await fs.readFile(progressPath, "utf-8");
+    const owner = !event.session_id || !sessionState.startedAt || canAcknowledge(markdown, sessionState, event.session_id);
+    let stale = worked && owner;
     const startedAt = sessionState.startedAt ? Date.parse(sessionState.startedAt) : NaN;
-    if (Number.isFinite(startedAt)) {
+    if (stale && Number.isFinite(startedAt)) {
         try {
             const freshness = await checkFreshness(progressPath, {
                 meaningfulWorkHappened: true,
@@ -508,40 +590,63 @@ export async function handleStop(event, options = {}) {
             // keep stale = true
         }
     }
+    if (worked && !owner) {
+        warnings.push("Handoff belongs to another session. Review overlapping changes before recording a checkpoint.");
+    }
     if (stale) {
-        // An earlier read-only turn of this session may have restored the handoff; work happened since.
-        await bestEffortMarkHandoff(progressPath, event.session_id);
+        if (sessionState.startedAt)
+            await bestEffortMarkHandoff(progressPath, event.session_id, markdown);
         warnings.push("project-progress/Progress.md was not updated this session. If you did meaningful work, " +
             "update Resume Snapshot, Next Action, and Blockers before finishing.");
     }
-    if (!stale && event.session_id) {
-        // Only stamp when the agent actually updated Progress.md this session.
-        // Stamping an unchanged file would assert a verification that never happened.
-        const recorded = await bestEffortRecordSessionEnd(cwd, progressPath, event.session_id, options.provider);
-        if (!recorded) {
+    if (event.session_id && sessionState.startedAt && owner && !stale) {
+        const id = event.session_id;
+        try {
+            if (!worked)
+                await restoreHandoff(progressPath, markdown, sessionState, id);
+            else if (!await bestEffortRecordSessionEnd(cwd, progressPath, id, markdown, tree, options.provider)) {
+                throw new Error("Checkpoint write failed");
+            }
+            // Acknowledge the tree and note together. Older edits cannot satisfy
+            // later turns, including after a repeated SessionStart for compaction.
+            await writeSessionState(cwd, id, {
+                ...sessionState,
+                open: false,
+                startedAt: new Date().toISOString(),
+                bodyHash: bodyHash(markdown),
+                acknowledgedSnapshot: sha256(extractSection(markdown, "Resume Snapshot")),
+                headAtStart: head,
+                treeAtStart: tree,
+                reflogBytesAtStart: await headReflogSize(cwd)
+            });
+        }
+        catch {
             warnings.push("Checkpoint and handoff were not recorded; drift detection may be unavailable next session.");
         }
     }
+    // Index the actual result after restoration or stamping. A concurrent
+    // owner may have changed the note since Stop's first read.
+    await bestEffortIndexProject(progressPath);
     try {
         const errors = await validateProgressFile(progressPath);
         const secretErrors = errors.filter((error) => error.includes("secret-like"));
         if (secretErrors.length > 0) {
             warnings.push(`Progress file may contain secrets (${secretErrors.join("; ")}); remove them.`);
         }
-        // Shown once per session: these persist until someone edits the files, and
-        // repeating them on every stop turns a report into noise.
-        if (!sessionState.healthShown) {
-            const health = await bestEffortHealth(progressPath);
-            const problems = [
-                ...health.map((finding) => finding.message),
-                ...errors.filter((error) => !error.includes("secret-like"))
-            ];
+        // Suppress repeated findings without hiding new damage later in a session.
+        const health = await bestEffortHealth(progressPath);
+        const problems = [
+            ...health.map((finding) => finding.message),
+            ...errors.filter((error) => !error.includes("secret-like"))
+        ];
+        const healthSignature = problems.length ? sha256(JSON.stringify(problems)) : undefined;
+        if (healthSignature !== sessionState.healthSignature) {
             if (problems.length > 0) {
                 const command = health.some((finding) => finding.remedy === "compact") ? compactCommand(cwd) : undefined;
                 warnings.push(summarizeProblems(problems, command, health.some((finding) => finding.remedy === "edit")));
-                if (event.session_id) {
-                    await writeSessionState(event.session_id, { ...(await readSessionState(event.session_id)), healthShown: true });
-                }
+            }
+            if (event.session_id) {
+                await writeSessionState(cwd, event.session_id, { ...(await readSessionState(cwd, event.session_id)), healthSignature });
             }
         }
     }
@@ -552,9 +657,9 @@ export async function handleStop(event, options = {}) {
         return { code: 0 };
     const message = `[project-progress] ${warnings.join(" ")}`;
     if (stale && allowBlock && event.session_id) {
-        const state = await readSessionState(event.session_id);
+        const state = await readSessionState(cwd, event.session_id);
         if (!state.stopBlocked) {
-            await writeSessionState(event.session_id, { ...state, stopBlocked: true });
+            await writeSessionState(cwd, event.session_id, { ...state, stopBlocked: true });
             // Exit code 2 blocks Claude Code's Stop event and feeds stderr back so
             // the agent keeps working instead of ending its turn. Capped to once
             // per session (via stopBlocked) so a session that truly can't update
@@ -568,6 +673,9 @@ export async function handleStop(event, options = {}) {
 }
 export async function runHook(sub, event, options = {}) {
     try {
+        const provider = normalizeProviderSlug(options.provider);
+        if (event.session_id && provider)
+            event = { ...event, session_id: provider + ":" + event.session_id };
         switch (sub) {
             case "session-start":
                 return await handleSessionStart(event);

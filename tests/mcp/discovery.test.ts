@@ -3,6 +3,13 @@ import path from "node:path";
 import { DEFAULT_DISCOVERY_EXCLUDES, discoverProjects, discoverProjectsWithDiagnostics } from "../../src/mcp/discovery.js";
 
 describe("discoverProjects", () => {
+  it("skips marked fixture trees without excluding every tests directory", async () => {
+    expect(await discoverProjects({ projectRoots: ["tests", "templates", "bench"], exclude: DEFAULT_DISCOVERY_EXCLUDES })).toEqual([]);
+    const direct = await discoverProjects({ projectRoots: ["tests/fixtures"], exclude: DEFAULT_DISCOVERY_EXCLUDES });
+    expect(direct.some((project) => project.project === "Valid Fixture")).toBe(true);
+    expect(direct.some((project) => project.sensitivity === "sensitive")).toBe(false);
+  });
+
   it("finds project progress files under configured roots", async () => {
     const projects = await discoverProjects({
       projectRoots: ["tests/fixtures"],

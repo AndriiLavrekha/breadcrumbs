@@ -11,6 +11,9 @@ export type Owner = "managed-file" | "host-registration" | "native-plugin";
 export interface Integration {
   host: AgentTarget;
   profile: string;
+  // Claude uses distinct server registries with and without CLAUDE_CONFIG_DIR,
+  // even when both modes share the same instructions directory.
+  claudeConfig?: "nested";
   scope: "user";
   component: Component;
   owner: Owner;
@@ -81,6 +84,7 @@ function validIntegration(value: unknown): boolean {
   const verified = entry.lastVerified;
   return typeof entry.host === "string" && AGENTS.includes(entry.host) &&
     typeof entry.profile === "string" && entry.scope === "user" &&
+    (entry.claudeConfig === undefined || (entry.host === "claude" && entry.claudeConfig === "nested")) &&
     typeof entry.component === "string" && ["bootstrap", "mcp", "skill", "plugin"].includes(entry.component) &&
     typeof entry.owner === "string" && ["managed-file", "host-registration", "native-plugin"].includes(entry.owner) &&
     (entry.digest === undefined || typeof entry.digest === "string") &&
@@ -143,14 +147,28 @@ export function enroll(state: InstallState, integration: Integration): InstallSt
   const integrations = [...state.integrations];
   const index = integrations.findIndex((entry) =>
     entry.host === integration.host && entry.profile === integration.profile &&
-    entry.scope === integration.scope && entry.component === integration.component
+    entry.scope === integration.scope && entry.component === integration.component &&
+    entry.claudeConfig === integration.claudeConfig
   );
   if (index === -1) integrations.push(integration);
   else integrations[index] = integration;
   return { ...state, integrations };
 }
 
+export function claudeConfig(host: AgentTarget): "nested" | undefined {
+  return host === "claude" && process.env.CLAUDE_CONFIG_DIR !== undefined ? "nested" : undefined;
+}
+
 export function profileId(host: AgentTarget, homeDir: string, env = process.env): string {
+  const override = host === "codex" ? env.CODEX_HOME : host === "grok" ? env.GROK_HOME : undefined;
+  if (override !== undefined) {
+    if (!path.isAbsolute(override)) throw new Error(`${host.toUpperCase()}_HOME must be an absolute path.`);
+    return path.resolve(override).replaceAll("\\", "/");
+  }
+  if (host === "claude" && env.CLAUDE_CONFIG_DIR !== undefined &&
+      (!path.isAbsolute(env.CLAUDE_CONFIG_DIR) || path.relative(path.join(homeDir, ".claude"), env.CLAUDE_CONFIG_DIR))) {
+    throw new Error("Custom CLAUDE_CONFIG_DIR is unsupported. Use a matching HOME and .claude folder or configure the plugin through Claude Code.");
+  }
   const profile = host === "hermes" ? env.HERMES_HOME ?? "active"
     : host === "agy" ? path.join(homeDir, ".gemini", "antigravity-cli") : path.join(homeDir, `.${host}`);
   return profile.replaceAll("\\", "/");

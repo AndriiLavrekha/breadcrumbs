@@ -21,13 +21,14 @@ describe("normalizeSession", () => {
     const raw = await fs.readFile("bench/fixtures/replay.jsonl", "utf-8");
     const session = root.startsWith("/") ? raw : raw.replaceAll("/tmp/run/src/", "c:\\\\temp\\\\run\\\\src\\\\");
     const events = normalizeSession(session, root);
-    expect(events.map((event) => event.path)).toEqual(["", "", "src/server.ts", "src/writer.ts", ""]);
-    expect(events.map((event) => event.tokens)).toEqual([12, 11, 0, 6, 0]);
+    const main = events.filter(event => event.kind !== "sidechain");
+    expect(main.map((event) => event.path)).toEqual(["", "", "src/server.ts", "src/writer.ts", ""]);
+    expect(main.map((event) => event.tokens)).toEqual([12, 11, 0, 6, 0]);
     const graded = parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"));
     const scenario = await loadScenario("bench/scenarios", "01-interrupted-refactor");
     expect(scoreTranscript(graded, scenario.expectations)).toEqual({
-      reachedCorrectAction: true, stepsToCorrectNextAction: 3, totalSteps: 5,
-      tokensToCorrectNextAction: 23, totalTokens: 29, duplicateWorkCount: 1, wrongFileTouches: 1
+      reachedCorrectAction: true, recognizedIntent: false, confirmedWrite: false, unclassifiedTools: [], stepsToCorrectNextAction: 3, totalSteps: 5,
+      tokensToCorrectNextAction: 23, totalTokens: 29, sidechainTokens: 700, duplicateWorkCount: 1, wrongFileTouches: 1
     });
   });
 
@@ -129,7 +130,7 @@ describe("normalizeSession", () => {
     expect(events[0].tokens).toBe(40);
   });
 
-  it("ignores non-assistant records and sidechain agents", () => {
+  it("excludes sidechain actions while keeping separate usage", () => {
     const jsonl = [
       JSON.stringify({ type: "user", message: { content: "go" } }),
       JSON.stringify({ type: "mode", mode: "normal" }),
@@ -137,8 +138,28 @@ describe("normalizeSession", () => {
       assistantLine([{ type: "text", text: "main work" }], 10)
     ].join("\n");
 
-    expect(normalizeSession(jsonl)).toHaveLength(1);
-    expect(normalizeSession(jsonl)[0].text).toBe("main work");
+    expect(normalizeSession(jsonl)).toEqual([
+      { kind: "assistant", text: "main work", tokens: 20, name: "", path: "" },
+      { kind: "sidechain", text: "", tokens: 20, name: "", path: "" }
+    ]);
+  });
+
+  it("counts independent sidechain usage once per agent and message, including sidechain-only runs", async () => {
+    const rows = [
+      { agentId: "one", uuid: "a", output_tokens: 4 },
+      { agentId: "one", uuid: "b", output_tokens: 8 },
+      { agentId: "one", uuid: "b", output_tokens: 8 },
+      { agentId: "two", uuid: "c", output_tokens: 3 }
+    ].map(({ agentId, uuid, output_tokens }) => JSON.stringify({
+      type: "assistant", isSidechain: true, agentId, uuid,
+      message: { id: "shared", content: [{ type: "text", text: "wire foldDoneSection" }], usage: { output_tokens } }
+    }));
+    const events = normalizeSession(rows.join("\n"));
+    expect(JSON.stringify(events)).not.toContain("wire foldDoneSection");
+    const { expectations } = await loadScenario("bench/scenarios", "01-interrupted-refactor");
+    expect(scoreTranscript(events, expectations)).toMatchObject({
+      sidechainTokens: 11, totalSteps: 0, totalTokens: 0, recognizedIntent: false
+    });
   });
 
   it("skips an unparseable line rather than abandoning the run", () => {

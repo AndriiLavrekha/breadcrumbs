@@ -1,19 +1,23 @@
 // A small shell-aware reader for the commit guard. It splits a Bash command into segments at unquoted
 // separators and reads each `git commit` / `git add` for what it would stage. It is not a shell parser:
-// shortcut: variable expansion, aliases and pathspec magic such as `:(glob)**` are not understood, extend if seen.
+// Git resolves pathspecs in the effective working directory. Shell variables and aliases are not expanded here.
 
-export interface GitCommitInvocation {
-  // `-a` / `--all`: stages tracked changes.
-  stagesTracked: boolean;
-  // A positional path that names project-progress.
-  namesProgress: boolean;
-  // A positional pathspec such as `.` or `*` that includes tracked progress files.
-  broadPathspec: boolean;
+interface GitTarget {
+  directories: string[];
+  uncertainTarget: boolean;
+  paths: string[];
 }
 
-export interface GitAddInvocation {
-  broad: boolean;
-  namesProgress: boolean;
+export interface GitCommitInvocation extends GitTarget {
+  // `-a` / `--all`: stages tracked changes.
+  stagesTracked: boolean;
+  adds: GitAddInvocation[];
+}
+
+export interface GitAddInvocation extends GitTarget {
+  all: boolean;
+  update: boolean;
+  force: boolean;
 }
 
 export interface GitCommandAnalysis {
@@ -29,7 +33,6 @@ const LONG_COMMIT_OPTIONS_WITH_VALUE = new Set([
 ]);
 // Short commit options whose value is the rest of the token, or the next token when the option ends the group.
 const SHORT_COMMIT_VALUE_OPTIONS = "mFCct";
-const BROAD_PATHSPECS = new Set([".", "./", ":/"]);
 
 function splitSegments(command: string): string[][] {
   const segments: string[][] = [];
@@ -53,7 +56,12 @@ function splitSegments(command: string): string[][] {
     const char = command[i];
     if (quote) {
       if (char === quote) quote = null;
-      else if (char === "\\" && quote === '"' && i + 1 < command.length) token += command[++i];
+      // In Bash double quotes, ordinary backslashes (including Windows
+      // directory separators) are literal. Only shell escapes consume them.
+      else if (char === "\\" && quote === '"' && /[\\$"`\n]/.test(command[i + 1])) {
+        const escaped = command[++i];
+        if (escaped !== "\n") token += escaped;
+      }
       else token += char;
     } else if (char === "'" || char === '"') {
       quote = char;
@@ -78,20 +86,15 @@ function isGit(token: string): boolean {
   return /(^|[\\/])git(\.exe)?$/.test(token);
 }
 
-function isGlob(token: string): boolean {
-  return token.includes("*") || token.includes("?");
-}
-
-function readCommit(args: string[]): GitCommitInvocation {
-  const result: GitCommitInvocation = { stagesTracked: false, namesProgress: false, broadPathspec: false };
+function readCommit(args: string[], target: GitTarget, adds: GitAddInvocation[]): GitCommitInvocation {
+  const result: GitCommitInvocation = { ...target, stagesTracked: false, adds: [...adds] };
   let valueNext = false;
   let positionalOnly = false;
   for (const arg of args) {
     if (valueNext) {
       valueNext = false;
     } else if (positionalOnly || !arg.startsWith("-")) {
-      if (arg.replace(/\\/g, "/").includes("project-progress")) result.namesProgress = true;
-      else if (BROAD_PATHSPECS.has(arg) || isGlob(arg)) result.broadPathspec = true;
+      result.paths.push(arg);
     } else if (arg === "--") {
       positionalOnly = true;
     } else if (arg.startsWith("--")) {
@@ -112,19 +115,22 @@ function readCommit(args: string[]): GitCommitInvocation {
   return result;
 }
 
-function readAdd(args: string[]): GitAddInvocation {
-  const result: GitAddInvocation = { broad: false, namesProgress: false };
+function readAdd(args: string[], target: GitTarget): GitAddInvocation {
+  const result: GitAddInvocation = { ...target, all: false, update: false, force: false };
   let positionalOnly = false;
   for (const arg of args) {
     if (positionalOnly || !arg.startsWith("-")) {
-      if (arg.replace(/\\/g, "/").includes("project-progress")) result.namesProgress = true;
-      else if (BROAD_PATHSPECS.has(arg) || isGlob(arg)) result.broad = true;
+      result.paths.push(arg);
     } else if (arg === "--") {
       positionalOnly = true;
     } else if (arg.startsWith("--")) {
-      if (arg === "--all" || arg === "--update") result.broad = true;
-    } else if (/[Au]/.test(arg)) {
-      result.broad = true;
+      if (arg === "--all") result.all = true;
+      if (arg === "--update") result.update = true;
+      if (arg === "--force") result.force = true;
+    } else {
+      if (arg.includes("A")) result.all = true;
+      if (arg.includes("u")) result.update = true;
+      if (arg.includes("f")) result.force = true;
     }
   }
   return result;
@@ -137,13 +143,20 @@ export function analyzeGitCommand(command: string): GitCommandAnalysis {
     while (index < tokens.length && (WRAPPERS.has(tokens[index]) || /^\w+=/.test(tokens[index]))) index++;
     if (index >= tokens.length || !isGit(tokens[index])) continue;
     index++;
+    const directories: string[] = [];
+    let uncertainTarget = false;
     while (index < tokens.length && tokens[index].startsWith("-")) {
+      const option = tokens[index];
+      if (option === "-C" && tokens[index + 1]) directories.push(tokens[index + 1]);
+      else if (option.startsWith("-C") && option.length > 2) directories.push(option.slice(2));
+      else if (/^--(?:git-dir|work-tree)(?:=|$)/.test(option)) uncertainTarget = true;
       index += OPTIONS_WITH_VALUE.has(tokens[index]) ? 2 : 1;
     }
     const subcommand = tokens[index];
     const args = tokens.slice(index + 1);
-    if (subcommand === "commit") analysis.commits.push(readCommit(args));
-    else if (subcommand === "add") analysis.adds.push(readAdd(args));
+    const target = { directories, uncertainTarget, paths: [] };
+    if (subcommand === "commit") analysis.commits.push(readCommit(args, target, analysis.adds));
+    else if (subcommand === "add") analysis.adds.push(readAdd(args, target));
   }
   return analysis;
 }

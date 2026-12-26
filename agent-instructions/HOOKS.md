@@ -4,6 +4,10 @@ Hooks should remind, validate, and load compact context. They should not be the 
 
 Use hooks as a safety net around `project-progress/Progress.md` and `Resume Snapshot`, not as a replacement for the project-local Markdown workflow.
 
+## Handoff rules
+
+Each successful checkpoint advances the work baseline. An earlier turn cannot account for new unrecorded work. Local session state is scoped to the checkout and host. An interruption marker can also mean another worker is active. Review the current checkout and coordinate before overwriting a handoff. Compaction receipts pause automatic note changes until recovery finishes. Native commit checks still apply during an opt-out.
+
 ## Recommended Behavior
 
 - startup: if initialized, remind the agent to read `project-progress/Progress.md` and `Resume Snapshot`; if uninitialized and not opted out, provide context telling the agent to ask before initialization on multi-step work.

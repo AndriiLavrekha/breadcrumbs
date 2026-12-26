@@ -21,7 +21,7 @@ import {
   setProjectState,
   uninstallAgent
 } from "../../src/cli.js";
-import { homePaths, readInstallState, type Integration } from "../../src/install-home.js";
+import { homePaths, profileId, readInstallState, writeInstallState, type Integration } from "../../src/install-home.js";
 import { ensureInstalled, SHIM_NAMES } from "../../src/install-release.js";
 import * as pkg from "../../src/package.js";
 import { sha256 } from "../../src/hash.js";
@@ -132,13 +132,15 @@ describe("guided install", () => {
 
   it("enrolls the native Claude plugin even for explicit installs", async () => {
     const plugins = path.join(homeDir, ".claude", "plugins");
-    await fs.mkdir(plugins, { recursive: true });
+    await fs.mkdir(path.join(plugins, "dist/src/mcp"), { recursive: true });
+    await fs.writeFile(path.join(plugins, "dist/src/mcp/server.js"), "present");
+    await fs.writeFile(path.join(homeDir, ".claude/settings.json"), '{"enabledPlugins":{"breadcrumbs@breadcrumbs":true}}');
     await fs.writeFile(path.join(plugins, "installed_plugins.json"), JSON.stringify({
       plugins: { "breadcrumbs@breadcrumbs": [{ scope: "user", installPath: plugins }] }
     }));
     await installSelected({ homeDir, commandRunner, interactive: false, agent: "claude" });
     expect(await integrations()).toMatchObject([{ host: "claude", component: "plugin", owner: "native-plugin" }]);
-    expect(await fs.readdir(path.dirname(plugins))).toEqual(["plugins"]);
+    expect((await fs.readdir(path.dirname(plugins))).sort()).toEqual(["plugins", "settings.json"]);
     expect(await fs.readdir(homeDir)).not.toContain(".claude.json");
     expect(commandRunner).not.toHaveBeenCalled();
   });
@@ -146,17 +148,23 @@ describe("guided install", () => {
   it("leaves a native Codex profile untouched during MCP-only installation", async () => {
     const profile = path.join(homeDir, ".codex");
     await fs.mkdir(profile);
+    const runtime = path.join(profile, "plugins/cache/breadcrumbs/breadcrumbs", version, "dist/src/mcp");
+    await fs.mkdir(runtime, { recursive: true });
+    await fs.writeFile(path.join(runtime, "server.js"), "");
     const config = '[plugins."breadcrumbs@breadcrumbs"]\nenabled = true\n';
     await fs.writeFile(path.join(profile, "config.toml"), config);
     expect(await runCli(["install-mcp", "-g", "codex"])).toBe(0);
     expect(await integrations()).toMatchObject([{ host: "codex", component: "plugin", owner: "native-plugin" }]);
     expect(await fs.readFile(path.join(profile, "config.toml"), "utf8")).toBe(config);
     expect(await runCli(["install", "-g", "codex", "--verify"])).toBe(0);
-    expect(await fs.readdir(profile)).toEqual(["config.toml"]);
+    expect((await fs.readdir(profile)).sort()).toEqual(["config.toml", "plugins"]);
   });
 
   it("ends native coordination without deleting a duplicate managed copy", async () => {
     await runCli(["install", "-g", "codex"]);
+    const runtime = path.join(homeDir, ".codex/plugins/cache/breadcrumbs/breadcrumbs", version, "dist/src/mcp");
+    await fs.mkdir(runtime, { recursive: true });
+    await fs.writeFile(path.join(runtime, "server.js"), "");
     const managed = await integrations();
     const config = path.join(homeDir, ".codex/config.toml");
     await fs.appendFile(config, '\n[plugins."breadcrumbs@breadcrumbs"]\nenabled = true\n');
@@ -365,9 +373,18 @@ describe("guided install", () => {
 
   it("copies and hashes the active skill, reports enrollments and removes only Codex", async () => {
     const active = "1.2.3";
-    await ensureInstalled({ root: paths.root, version: active });
+    const packageRoot = path.join(homeDir, "other-release");
     const skill = path.join("skills", "breadcrumbs", "SKILL.md");
-    await fs.writeFile(path.join(paths.release(active), skill), "active skill");
+    await fs.mkdir(path.join(packageRoot, "dist/src"), { recursive: true });
+    for (const file of ["cli.js", "launcher.js"]) {
+      await fs.copyFile(path.join("dist/src", file), path.join(packageRoot, "dist/src", file));
+    }
+    await fs.mkdir(path.join(packageRoot, path.dirname(skill)), { recursive: true });
+    await fs.writeFile(path.join(packageRoot, skill), "active skill");
+    await fs.writeFile(path.join(packageRoot, "package.json"), JSON.stringify({
+      name: "@andriilavrekha/breadcrumbs", version: active, files: ["dist/src", "skills"]
+    }));
+    await ensureInstalled({ root: paths.root, packageRoot, version: active });
     await installSelected({ homeDir, commandRunner, agent: "codex", interactive: false });
     expect(output()).toContain(`Breadcrumbs ${active} is already installed; integrations use it.`);
     expect(await fs.readFile(path.join(homeDir, ".codex", skill), "utf8")).toBe("active skill");
@@ -386,7 +403,7 @@ describe("guided install", () => {
     await runCli(["status"]);
     expect(output()).toContain("active_version: none");
     const check = async () => (await runDoctor({ homeDir, commandRunner })).checks[0];
-    expect(await check()).toEqual({ name: "launcher", ok: true, message: "Breadcrumbs home is not installed" });
+    expect(await check()).toEqual({ name: "launcher", ok: false, message: "Breadcrumbs home is not installed" });
     const project = await runDoctor({ homeDir, commandRunner, scope: "project" });
     expect(project.checks[0].name).toBe("npx");
     expect(project.checks.some(c => c.name === "launcher")).toBe(false);
@@ -446,6 +463,7 @@ describe("provider install contract", () => {
 
   it.each(["claude", "codex", "hermes"] as const)("installs, verifies and removes only managed %s components", async (agent) => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-contract-"));
+    vi.stubEnv("HERMES_HOME", path.join(homeDir, "hermes"));
     let skill = false;
     let mcp = false;
     const commandRunner = async (_command: string, [component, action]: string[]) => {
@@ -454,10 +472,15 @@ describe("provider install contract", () => {
       if (component === "mcp" && action === "add") mcp = true;
       if (component === "mcp" && action === "remove") mcp = false;
       const present = component === "skills" ? skill : mcp;
-      return { stdout: present ? "breadcrumbs enabled" : "", stderr: "" };
+      return { stdout: present ? (component === "mcp" ? `│ breadcrumbs │ node ${launcher} mcp │ all │ enabled │` : "breadcrumbs enabled") : "", stderr: "" };
     };
     const options = { agent, homeDir, cwd: homeDir, commandRunner };
-    await installAgent(options);
+    if (agent === "hermes") {
+      await installSelected({ ...options, interactive: false });
+      const file = path.join(homeDir, "hermes/skills/breadcrumbs/SKILL.md");
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.copyFile("skills/breadcrumbs/SKILL.md", file);
+    } else await installAgent(options);
     expect((await readStatus(options)).mcpConfigured).toBe(true);
     expect((await runDoctor(options)).ok).toBe(true);
     await uninstallAgent(options);
@@ -616,7 +639,7 @@ describe("npm CLI", () => {
     const result = await initProject({ cwd, projectName, today: "2026-12-12" });
     const text = await fs.readFile(path.join(result.targetProgressDir, "Progress.md"), "utf-8");
     expect(text).toContain(`project: ${projectName}\n`);
-    expect(text).toContain(`path: ${cwd.replace(/\\/g, "/")}\n`);
+    expect(text).toContain("path: .\n");
   });
 
   it("only creates each missing template once during concurrent initialization", async () => {
@@ -676,7 +699,7 @@ describe("npm CLI", () => {
     expect(helpText()).toContain("project-progress");
   });
 
-  it("requires explicit Hermes legacy removal and can uninstall the old managed identities", async () => {
+  it("preserves legacy Hermes identities for explicit manual removal", async () => {
     const calls: string[][] = [];
     const runner = async (_command: string, args: string[]) => {
       calls.push(args);
@@ -686,7 +709,7 @@ describe("npm CLI", () => {
       if (args[1] === "remove" || args[1] === "uninstall") return { stdout: "removed", stderr: "" };
       throw new Error("Unexpected mutation before legacy removal");
     };
-    await expect(installAgent({ agent: "hermes", commandRunner: runner })).rejects.toThrow("breadcrumbs uninstall -g hermes");
+    await expect(installAgent({ agent: "hermes", commandRunner: runner })).rejects.toThrow(/manual/);
     expect(calls).toHaveLength(2);
     expect(await readStatus({ agent: "hermes", commandRunner: runner })).toMatchObject({
       skillInstalled: true,
@@ -697,9 +720,8 @@ describe("npm CLI", () => {
     expect((await runDoctor({ agent: "hermes", homeDir: home, commandRunner: runner })).ok).toBe(true);
     expect(calls).toContainEqual(["mcp", "test", "awesome-progress-tracker"]);
     calls.length = 0;
-    const result = await uninstallAgent({ agent: "hermes", commandRunner: runner });
-    expect(result.changedFiles).toEqual(["Hermes MCP server: awesome-progress-tracker", "Hermes skill: project-progress"]);
-    expect(calls.slice(2)).toEqual([["mcp", "remove", "awesome-progress-tracker"], ["skills", "uninstall", "project-progress"]]);
+    await expect(uninstallAgent({ agent: "hermes", commandRunner: runner })).rejects.toThrow(/manual/);
+    expect(calls.slice(2)).toEqual([]);
   });
 
   it.each(["claude", "codex"] as const)("refuses a legacy %s installation and preserves all files for manual migration", async (agent) => {
@@ -867,10 +889,10 @@ describe("npm CLI", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
     try {
-      await expect(runCli(["uninstall", "-g", "hermes"])).resolves.toBe(0);
+      await expect(runCli(["uninstall", "-g", "hermes"])).rejects.toThrow(/manual/);
       const output = log.mock.calls.map(([line]) => String(line)).join("\n");
 
-      expect(output).toContain("Removed Breadcrumbs Skill + MCP for Hermes.");
+      expect(output).not.toContain("Removed Breadcrumbs Skill + MCP for Hermes.");
       expect(output).not.toContain("bootstrap");
     } finally {
       log.mockRestore();
@@ -988,7 +1010,7 @@ describe("npm CLI", () => {
           "add",
           "breadcrumbs",
           "--command",
-          "node",
+          process.execPath,
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
           "--args",
@@ -1042,7 +1064,7 @@ describe("npm CLI", () => {
           "add",
           "breadcrumbs",
           "--command",
-          "node",
+          process.execPath,
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
           "--args",
@@ -1134,20 +1156,8 @@ describe("npm CLI", () => {
       throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
     };
 
-    await expect(uninstallAgent({ agent: "hermes", commandRunner: uninstallRunner })).resolves.toEqual({
-      agent: "hermes",
-      changedFiles: ["Hermes MCP server: breadcrumbs", "Hermes skill: breadcrumbs"]
-    });
-    expect(uninstallCalls).toContainEqual({
-      command: "hermes",
-      args: ["mcp", "remove", "breadcrumbs"],
-      stdin: "y\n"
-    });
-    expect(uninstallCalls).toContainEqual({
-      command: "hermes",
-      args: ["skills", "uninstall", "breadcrumbs"],
-      stdin: "y\n"
-    });
+    await expect(uninstallAgent({ agent: "hermes", commandRunner: uninstallRunner })).rejects.toThrow(/manual/);
+    expect(uninstallCalls.map(call => call.args[1])).toEqual(["list", "list"]);
   });
 
   it("rolls back the Hermes skill when MCP add fails and reports rollback failure too", async () => {
@@ -1199,7 +1209,7 @@ describe("npm CLI", () => {
           "add",
           "breadcrumbs",
           "--command",
-          "node",
+          process.execPath,
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
           "--args",
@@ -1268,7 +1278,7 @@ describe("npm CLI", () => {
           "add",
           "breadcrumbs",
           "--command",
-          "node",
+          process.execPath,
           "--env",
           "PROJECT_PROGRESS_ROOTS=C:/one;C:/two",
           "--args",
@@ -1327,7 +1337,7 @@ describe("npm CLI", () => {
     });
   });
 
-  it("treats a disabled Hermes MCP server as unconfigured in status and doctor while still uninstalling it", async () => {
+  it("reports a disabled Hermes MCP server without removing an unverified registration", async () => {
     const project = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-project-"));
     await initProject({ cwd: project, projectName: "Hermes Project" });
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-home-"));
@@ -1372,10 +1382,7 @@ describe("npm CLI", () => {
       message: "Hermes MCP server is disabled"
     });
 
-    await expect(uninstallAgent({ agent: "hermes", commandRunner: runner })).resolves.toEqual({
-      agent: "hermes",
-      changedFiles: ["Hermes MCP server: breadcrumbs", "Hermes skill: breadcrumbs"]
-    });
+    await expect(uninstallAgent({ agent: "hermes", commandRunner: runner })).rejects.toThrow(/manual/);
   });
 
   it.each([
@@ -1427,7 +1434,7 @@ describe("npm CLI", () => {
     ]);
   });
 
-  it("uninstalls only present Hermes managed components and is idempotent", async () => {
+  it("leaves unverified Hermes registrations untouched and is idempotent when absent", async () => {
     const calls: Array<{ command: string; args: string[]; stdin?: string }> = [];
     const runner = async (command: string, args: string[], options?: { stdin?: string }) => {
       calls.push({ command, args, stdin: options?.stdin });
@@ -1446,16 +1453,11 @@ describe("npm CLI", () => {
       throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
     };
 
-    await expect(uninstallAgent({ agent: "hermes", commandRunner: runner })).resolves.toEqual({
-      agent: "hermes",
-      changedFiles: ["Hermes MCP server: breadcrumbs", "Hermes skill: breadcrumbs"]
-    });
+    await expect(uninstallAgent({ agent: "hermes", commandRunner: runner })).rejects.toThrow(/manual/);
 
     expect(calls).toEqual([
       { command: "hermes", args: ["skills", "list", "--source", "hub"], stdin: undefined },
-      { command: "hermes", args: ["mcp", "list"], stdin: undefined },
-      { command: "hermes", args: ["mcp", "remove", "breadcrumbs"], stdin: "y\n" },
-      { command: "hermes", args: ["skills", "uninstall", "breadcrumbs"], stdin: "y\n" }
+      { command: "hermes", args: ["mcp", "list"], stdin: undefined }
     ]);
 
     const idempotentCalls: Array<{ command: string; args: string[]; stdin?: string }> = [];
@@ -1590,12 +1592,17 @@ describe("npm CLI", () => {
       /hermes skills list --source hub[\s\S]*permission denied/
     );
 
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hermes-errors-"));
+    vi.stubEnv("HERMES_HOME", path.join(root, "profile"));
+    vi.stubEnv("BREADCRUMBS_HOME", root);
+    await writeInstallState(root, { schema: 1, active: version, operationId: "test",
+      integrations: [{ host: "hermes", profile: profileId("hermes", root), scope: "user", component: "mcp", owner: "host-registration" }] });
     const uninstallRunner = async (_command: string, args: string[]) => {
       if (args[0] === "skills" && args[1] === "list") {
-        return { stdout: "NAME SOURCE\nbreadcrumbs hub\n", stderr: "" };
+        return { stdout: "", stderr: "" };
       }
       if (args[0] === "mcp" && args[1] === "list") {
-        return { stdout: "NAME STATUS\nbreadcrumbs enabled\n", stderr: "" };
+        return { stdout: `│ breadcrumbs │ node ${homePaths(root).launcher} mcp │ all │ enabled │`, stderr: "" };
       }
       if (args[0] === "mcp" && args[1] === "remove") {
         throw new Error("remove failed");
@@ -1657,6 +1664,9 @@ describe("npm CLI", () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-home-"));
     const installPath = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-plugin-"));
     await fs.mkdir(path.join(home, ".claude", "plugins"), { recursive: true });
+    await fs.mkdir(path.join(installPath, "dist/src/mcp"), { recursive: true });
+    await fs.writeFile(path.join(installPath, "dist/src/mcp/server.js"), "present");
+    await fs.writeFile(path.join(home, ".claude/settings.json"), '{"enabledPlugins":{"breadcrumbs@breadcrumbs":true}}');
     await fs.writeFile(
       path.join(home, ".claude", "plugins", "installed_plugins.json"),
       JSON.stringify({ version: 2, plugins: { "breadcrumbs@breadcrumbs": [{ scope: "user", installPath }] } })
@@ -1765,7 +1775,7 @@ describe("npm CLI", () => {
     ]);
     expect(markdown).toContain("project: Demo Project");
     expect(markdown).toContain("# Demo Project");
-    expect(markdown).toContain(`path: ${tmp.replace(/\\/g, "/")}`);
+    expect(markdown).toContain("path: .\n");
     expect(markdown).toContain("updated: 2026-06-27");
   });
 
@@ -1841,7 +1851,7 @@ describe("npm CLI", () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "project-progress-"));
     await initProject({ cwd: tmp, projectName: "Demo Project" });
 
-    await expect(initProject({ cwd: tmp, projectName: "Demo Project" })).rejects.toThrow(/already exists/);
+    expect((await initProject({ cwd: tmp, projectName: "Demo Project" })).createdFiles).toEqual([]);
   });
 });
 

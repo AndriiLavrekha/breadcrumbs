@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { readUtf8 } from "../fs-util.js";
 import { parseProjectSummary } from "./markdown.js";
-import type { ProjectSummary } from "./schema.js";
+import { isIndexable, type ProjectSummary } from "./schema.js";
 
 export interface DiscoveryConfig {
   projectRoots: string[];
@@ -29,7 +29,7 @@ export interface DiscoveryResult {
   diagnostics: DiscoveryDiagnostics;
 }
 
-async function mapWithConcurrency<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
+export async function mapWithConcurrency<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (next < items.length) {
@@ -61,13 +61,15 @@ export async function discoverProjectsWithDiagnostics(config: DiscoveryConfig): 
         return;
       }
 
+      if (entries.some(entry => entry.name === ".breadcrumbs-ignore")) return;
       for (const entry of entries) {
         if (!entry.isDirectory() || exclude.has(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
         if (entry.name === "project-progress") {
           const progressPath = path.join(fullPath, "Progress.md");
           try {
-            projects.push(parseProjectSummary(await readUtf8(progressPath), progressPath));
+            const project = parseProjectSummary(await readUtf8(progressPath), progressPath);
+            if (isIndexable(project)) projects.push(project);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") diagnostics.unreadableFiles.push(progressPath);
           }

@@ -10,7 +10,11 @@ Direct use of Hermes management commands (`hermes skills install`, `hermes mcp a
 
 ## Host
 
-An agent application that runs Breadcrumbs: Claude Code, Codex, Hermes, Gemini CLI or Antigravity. Breadcrumbs never installs or upgrades a host.
+An agent application that runs Breadcrumbs: Claude Code, Codex, Hermes, Grok Build or Gemini (agy, the Antigravity CLI). Breadcrumbs never installs or upgrades a host.
+
+## Handoff revision
+
+The hash of the exact bytes read from Progress.md. A client returns it with a write to detect changes since that read. A Git commit recorded as test evidence is a separate identifier.
 
 ## Integration
 

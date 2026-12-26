@@ -101,6 +101,26 @@ describe("ensureInstalled", () => {
     await fs.access(path.join(release, "dist/src/cli.js"));
   });
 
+  it("preserves a missing-marker active release on external reinstall until explicit repair", async () => {
+    await ensureInstalled({ root });
+    const sentinel = path.join(release, "recover-me");
+    await fs.writeFile(sentinel, "still here");
+    await fs.unlink(path.join(release, "release.json"));
+    await expect(ensureInstalled({ root })).rejects.toThrow(/repair/i);
+    expect(await fs.readFile(sentinel, "utf8")).toBe("still here");
+    await fs.access(path.join(release, "dist/src/cli.js"));
+  });
+
+  it("preserves a preexisting incomplete release without state until replacement validates", async () => {
+    await fs.mkdir(release, { recursive: true });
+    await fs.writeFile(path.join(release, "recover-me"), "saved");
+    await expect(ensureInstalled({ root, packageRoot: path.join(root, "bad") })).rejects.toThrow();
+    expect(await fs.readFile(path.join(release, "recover-me"), "utf8")).toBe("saved");
+    await ensureInstalled({ root });
+    const [backup] = await fs.readdir(paths.backups);
+    expect(await fs.readFile(path.join(paths.backups, backup, "recover-me"), "utf8")).toBe("saved");
+  });
+
   it("verifies the entire staged release before first activation", async () => {
     const marker = path.join(release, "release.json");
     await fs.mkdir(release, { recursive: true });

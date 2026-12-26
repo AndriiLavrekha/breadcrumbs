@@ -19,11 +19,11 @@ export function readCheckpoint(cwd, now, git = defaultGitRunner) {
     const head = git(cwd, ["rev-parse", "HEAD"])?.trim();
     if (!head)
         return null;
-    const status = git(cwd, ["status", "--porcelain"]);
+    const status = git(cwd, ["status", "--porcelain", "--", ":(top,exclude,glob)**/project-progress/**"]);
     return {
         base_commit: head,
         base_branch: currentBranch(cwd, git),
-        worktree_dirty: status !== null && status.trim().length > 0,
+        worktree_dirty: status === null ? undefined : status.trim().length > 0,
         checkpoint_at: now.toISOString().replace(/\.\d{3}Z$/, "Z")
     };
 }

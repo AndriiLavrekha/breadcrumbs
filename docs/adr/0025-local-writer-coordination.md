@@ -26,7 +26,7 @@ For oversized MCP Done submissions, save the full submission with the expected h
 
 ## Limits
 
-- The lock covers cooperating local processes using the same normalized path, PID namespace and temporary directory. Aliases through symlinks, independent hosts, editors and older clients are outside that guarantee. PID reuse can delay a write. No automatic expiry removes a live owner's lock.
+- The lock covers cooperating local processes using the same normalized path, PID namespace and temporary directory. As of 0.12.0-rc.1, the lock key resolves the physical parent directory so stable directory aliases coordinate with the original path. Aliases changed mid-write, independent hosts, editors and older clients are outside that guarantee. PID reuse can delay a write. No automatic expiry removes a live owner's lock.
 - Creating a new archive or managed file uses a hard link to publish completed bytes exclusively. A filesystem without hard-link support can refuse that operation. Existing files are replaced by rename.
 - This protects against process interruption. It does not provide power-loss durability or distributed transactions. An interrupted writer may leave a temporary file. The receipt and source files should be preserved together until recovery finishes.
 

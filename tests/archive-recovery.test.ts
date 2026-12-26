@@ -77,6 +77,19 @@ describe("archive recovery", () => {
     expect((await compactProject(options)).written).toBe(false);
   });
 
+  it("directs incompatible retries to the original CLI and preserves both copies", async () => {
+    const { targetDir, dir } = await fixture();
+    const { sha256 } = await import("../src/hash.js");
+    const tasks = ["first", "later", "recent", "today"].map(name => "## " + name + "\n\nprose\n").join("\n");
+    const archive = "# Archive\n\n## Compacted 2026-12-01\n\n### From Tasks.md\n\n#### first\n\nprose\n";
+    const receipt = JSON.stringify({ before: null, after: sha256(archive),
+      sources: { "Tasks.md": { before: sha256(tasks), after: sha256(tasks.slice(tasks.indexOf("## later"))) } } });
+    const files = { "Tasks.md": tasks, "Archive.md": archive, "Progress.md": "# Demo\n", ".breadcrumbs-compact.json": receipt };
+    for (const [file, text] of Object.entries(files)) await fs.writeFile(path.join(dir, file), text);
+    await expect(compactProject({ targetDir, write: true })).rejects.toThrow(/original.*version/i);
+    for (const [file, text] of Object.entries(files)) expect(await fs.readFile(path.join(dir, file), "utf8")).toBe(text);
+  });
+
   it("does not overwrite manual edits during recovery", async () => {
     const options = await fixture();
     await interrupt(options.dir, "Tasks.md");

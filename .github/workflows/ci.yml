@@ -6,6 +6,17 @@ on:
   pull_request:
 
 jobs:
+  packed-node-24:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test -- --maxWorkers=2 tests/plugin/distribution.test.ts tests/workflow-cli.test.ts tests/setup-safety.test.ts
+
   verify:
     strategy:
       fail-fast: false

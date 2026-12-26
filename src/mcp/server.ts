@@ -1,15 +1,18 @@
 import { promises as fs } from "node:fs";
+import { PendingCompactionError, UnsupportedSchemaError, withProgressWrite } from "../compact-write.js";
 import { pathToFileURL } from "node:url";
 import { McpServer, StdioServerTransport, z } from "./runtime.js";
 import { DEFAULT_DISCOVERY_EXCLUDES, discoverProjects, rootsFromEnv } from "./discovery.js";
-import { readProjectIndex, refreshProjectIndex, rootsHint, scanRoots, upsertIndexedProject } from "./index.js";
-import { extractSection, parseFrontmatter, parseProjectSummary } from "./markdown.js";
-import { enqueueWrite, pathExists, readUtf8 } from "../fs-util.js";
+import { matchesProgressPath, readProjectIndex, refreshProjectIndex, rootsHint, samePath, scanRoots, upsertIndexedProject } from "./index.js";
+import { extractSection, parseFrontmatter, parseProjectSummary, sectionContent } from "./markdown.js";
+import { readUtf8 } from "../fs-util.js";
 import { sha256 } from "../hash.js";
+import { buildResume, completionIssues } from "../resume.js";
 import path from "node:path";
 import {
   MAX_LAST_MILESTONE_LENGTH,
   MAX_SECTION_CONTENT_LENGTH,
+  appendDone,
   appendToArchive,
   foldDoneSection,
   replaceFrontmatterValue,
@@ -18,11 +21,9 @@ import {
   writeFileAtomic,
   ProgressConflictError,
   validateLastMilestone,
-  validateSectionContent,
-  validateSectionName,
   todayIso
 } from "./writer.js";
-import type { ProjectSummary } from "./schema.js";
+import { isIndexable, type ProjectSummary } from "./schema.js";
 import { listProjectTrackingStates, resetProjectTrackingState } from "../project-state.js";
 import type { ProjectStateOptions } from "../project-state.js";
 import { ALLOWED_GATE_VALUES, ALLOWED_PROGRESS_SECTIONS, ALLOWED_STATUSES, GATE_KEYS } from "../hook/schema.js";
@@ -72,6 +73,17 @@ export interface ProjectListItem {
   nextAction: string;
   path: string;
   truncatedFields: string[];
+  gates?: Record<string, string>;
+  handoff?: string;
+  blockers?: string;
+}
+
+const inboxFilters = ["blocked", "failed", "review", "stale"] as const;
+export interface ProjectListOptions {
+  status?: string;
+  inbox?: (typeof inboxFilters)[number];
+  cursor?: string;
+  limit?: number;
 }
 
 export interface ProjectListResult {
@@ -79,6 +91,7 @@ export interface ProjectListResult {
   total: number;
   returned: number;
   truncated: boolean;
+  nextCursor?: string;
   indexUpdatedAt: string;
   lastFullScanAt?: string;
   indexAgeMs: number | null;
@@ -132,22 +145,52 @@ export function boundProjectSummaries(
 
 export function compactProjectListItem(project: ProjectSummary): ProjectListItem {
   const nextAction = truncateString(project.nextAction, DEFAULT_MAX_STRING_LENGTH);
+  const blocker = project.blockers && !/^(?:none|no blockers|n\/a)[.!]?$/i.test(project.blockers) ? project.blockers : "";
+  const blockers = truncateString(blocker, 300);
+  const truncatedFields = [];
+  if (nextAction !== project.nextAction) truncatedFields.push("nextAction");
+  if (blockers !== blocker) truncatedFields.push("blockers");
   return {
     project: project.project,
     status: project.status,
     updated: project.updated,
     nextAction,
     path: project.path,
-    truncatedFields: nextAction === project.nextAction ? [] : ["nextAction"]
+    ...(blockers && { blockers }),
+    ...(project.gates && { gates: project.gates }),
+    ...(project.handoff && { handoff: project.handoff }),
+    truncatedFields
   };
 }
 
-export async function projectsJson(filter?: (status: string) => boolean): Promise<string> {
+function inInbox(project: ProjectSummary, inbox: ProjectListOptions["inbox"]): boolean {
+  const gates = Object.values(project.gates ?? {});
+  switch (inbox) {
+    case "blocked": return project.status === "blocked" || gates.includes("blocked") || !!compactProjectListItem(project).blockers;
+    case "failed": return gates.includes("failing");
+    case "review": return project.handoff === "interrupted" || gates.includes("failing") ||
+      (project.gates?.implementation === "done" && project.gates.review !== "done");
+    case "stale": return !Number.isFinite(Date.parse(project.updated)) ||
+      Date.parse(todayIso()) - Date.parse(project.updated) > 7 * DEFAULT_MAX_INDEX_AGE_MS;
+    default: return true;
+  }
+}
+
+export async function projectsJson(filter?: (status: string) => boolean, options: ProjectListOptions = {}): Promise<string> {
   const index = await readProjectIndex();
   const projects = index.projects;
   const roots = rootsFromEnv();
-  const filtered = filter ? projects.filter((project) => filter(project.status)) : projects;
-  const items = filtered.slice(0, DEFAULT_MAX_PROJECTS).map(compactProjectListItem);
+  const { status, inbox, limit = DEFAULT_MAX_PROJECTS, cursor } = options;
+  if (!Number.isInteger(limit) || limit < 1 || limit > DEFAULT_MAX_PROJECTS) throw new Error("limit must be 1–50.");
+  const filtered = projects.filter(project => (!filter || filter(project.status)) &&
+    (!status || project.status === status) && inInbox(project, inbox));
+  const version = sha256(JSON.stringify([index.updatedAt, status, inbox, filtered]));
+  const offset = cursor ? Number(cursor.split(".")[0]) : 0;
+  if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset < 1 || offset >= filtered.length || cursor !== `${offset}.${version}`)) {
+    throw new Error("Invalid or stale cursor. Restart listing with the same filters and no cursor.");
+  }
+  const items = filtered.slice(offset, offset + limit).map(compactProjectListItem);
+  const next = offset + items.length;
   const indexedAt = Date.parse(index.updatedAt);
   const scannedAt = Date.parse(index.lastFullScanAt ?? "");
   const configured = scanRoots(roots);
@@ -158,7 +201,8 @@ export async function projectsJson(filter?: (status: string) => boolean): Promis
     items,
     total: filtered.length,
     returned: items.length,
-    truncated: items.length < filtered.length,
+    truncated: next < filtered.length,
+    nextCursor: next < filtered.length ? `${next}.${version}` : undefined,
     indexUpdatedAt: index.updatedAt,
     lastFullScanAt: index.lastFullScanAt,
     indexAgeMs,
@@ -171,6 +215,8 @@ export async function projectsJson(filter?: (status: string) => boolean): Promis
 
 export interface ProjectResolution {
   project?: ProjectSummary;
+  // Only for a literal read, never populated from the cache.
+  markdown?: string;
   error?: string;
   suggestions?: Array<Pick<ProjectSummary, "project" | "path" | "progressPath">>;
 }
@@ -207,8 +253,10 @@ async function resolveLiteralProgressPath(selector: string): Promise<string | un
     try {
       const stat = await fs.stat(candidate);
       if (stat.isFile()) return candidate;
-    } catch {
-      // not present at this candidate, try the next
+    } catch (error) {
+      // Only a missing candidate permits a fallback to a different file.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     }
   }
   return undefined;
@@ -217,7 +265,16 @@ async function resolveLiteralProgressPath(selector: string): Promise<string | un
 // Resolve a project by exact name, path, or progressPath. Names are not unique, so an
 // ambiguous selector returns an error listing candidate paths instead of silently editing
 // whichever entry happened to be found first.
-export async function resolveProject(selector: string): Promise<ProjectResolution> {
+export async function resolveProject(selector: string, verifyName = false): Promise<ProjectResolution> {
+  // A cached directory can refer to an old checkout or a standalone Progress.md.
+  // For explicit paths the caller chooses the file, never the index.
+  if (isExplicitPath(selector)) {
+    const file = await resolveLiteralProgressPath(selector);
+    if (!file) return { error: "project not found" };
+    const markdown = await readUtf8(file);
+    return { project: parseProjectSummary(markdown, file), markdown };
+  }
+
   const index = await readProjectIndex();
   let candidates = dedupeByProgressPath(index.projects.filter((project) => matchesSelector(project, selector)));
 
@@ -228,23 +285,25 @@ export async function resolveProject(selector: string): Promise<ProjectResolutio
     const literalPath = await resolveLiteralProgressPath(selector);
     if (!literalPath) return [];
     const project = parseProjectSummary(await readUtf8(literalPath), literalPath);
-    await upsertIndexedProject(project).catch(() => undefined);
+    await upsertIndexedProject(project.progressPath).catch(() => undefined);
+    if (!isIndexable(project)) return [];
     return [project];
   };
 
   // Explicit paths never fall back to names. A relative selector like org/repo may also be a project name.
-  const pathShaped = isExplicitPath(selector) || /[\\/]/.test(selector);
+  const pathShaped = /[\\/]/.test(selector);
   if (candidates.length === 0 && pathShaped) candidates = await literalCandidates();
 
-  if (candidates.length === 0 && !isExplicitPath(selector)) {
+  if (!candidates.length || (verifyName && candidates.length === 1 && candidates[0].project === selector)) {
     const discovered = await discoverProjects({
       projectRoots: rootsFromEnv(),
       exclude: DEFAULT_EXCLUDES
     });
-    candidates = dedupeByProgressPath(discovered.filter((project) => matchesSelector(project, selector)));
-    // Remember what the walk found so the next call does not repeat it.
-    for (const project of candidates) {
-      await upsertIndexedProject(project).catch(() => undefined);
+    // A cached name may now describe two worktrees. Never redirect a stale name to another file.
+    for (const project of discovered.filter(project => matchesSelector(project, selector))) {
+      if (candidates.some(p => samePath(p.progressPath, project.progressPath))) continue;
+      candidates.push(project);
+      await upsertIndexedProject(project.progressPath).catch(() => undefined);
     }
   }
 
@@ -266,6 +325,9 @@ export async function resolveProject(selector: string): Promise<ProjectResolutio
     return {
       error: `ambiguous project selector "${selector}" matches ${candidates.length} projects: ${paths}. Pass an exact path instead.`
     };
+  }
+  if (!matchesProgressPath(candidates[0])) {
+    return { error: "Cached project location is inconsistent. Refresh the index or specify the exact checkout path." };
   }
   return { project: candidates[0] };
 }
@@ -300,6 +362,7 @@ export async function resetProjectTrackingStateJson(
 export interface ConflictOptions {
   section?: string;
   keys?: string[];
+  sections?: string[];
 }
 
 // Builds the payload a caller needs in order to merge and retry without a
@@ -311,12 +374,17 @@ export function conflictPayload(
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     error: "conflict",
+    revision: sha256(currentMarkdown),
     hint: "another writer changed Progress.md; merge with the current values and retry"
   };
 
   if (options.section) {
     payload.section = options.section;
-    payload.currentContent = extractSection(currentMarkdown, options.section);
+    payload.currentContent = sectionContent(currentMarkdown, options.section) ?? "";
+  }
+
+  if (options.sections?.length) {
+    payload.currentSections = Object.fromEntries(options.sections.map(name => [name, sectionContent(currentMarkdown, name) ?? ""]));
   }
 
   if (options.keys && options.keys.length > 0) {
@@ -349,35 +417,18 @@ export async function archiveFoldedItems(
   } catch (error) {
     return {
       archiveError: error instanceof Error ? error.message : String(error),
-      archiveHint: "Progress.md is saved with the full Done section. Fix Archive.md and retry the same submission.",
+      archiveHint: "Progress.md is saved with the full Done section. Fix Archive.md and run compact first. Do not append the same items again.",
       unarchivedItems: items
     };
   }
 }
 
-// Built directly rather than through invalidRequest/errorResult, which would discard currentContent and
-// currentFrontmatter — the entire reason the conflict payload exists. The merge data survives to the
-// caller while isError still marks the failure.
-async function conflictResult(
-  error: unknown,
-  progressPath: string,
-  options: ConflictOptions
-) {
-  if (!(error instanceof ProgressConflictError)) throw error;
-  const current = await readUtf8(progressPath);
-  const payload = conflictPayload(current, options);
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify(payload) }],
-    structuredContent: payload,
-    isError: true
-  };
-}
 
 // A failed cache update must not turn a committed edit into a retry or hide unarchived items.
 async function savedResult(markdown: string, progressPath: string, details: object) {
-  const result = { updated: true, progressPath, ...details };
+  const result = { updated: true, progressPath, revision: sha256(markdown), ...details };
   try {
-    await upsertIndexedProject(parseProjectSummary(markdown, progressPath));
+    await upsertIndexedProject(progressPath);
   } catch (error) {
     return jsonResult({
       ...result,
@@ -422,27 +473,219 @@ function jsonResult(payload: object) {
   return successResult(payload as Record<string, unknown>, JSON.stringify(payload));
 }
 
+const targetSchema = {
+  project: projectSelectorSchema,
+  expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional()
+};
+const runtimeValue = z.string().trim().min(1).max(80).regex(/^[^#\r\n]+$/).optional();
+const runtimeSchema = z.strictObject({
+  provider: runtimeValue, agent: runtimeValue, model: runtimeValue, effort: runtimeValue
+});
+const gatesSchema = z.strictObject({
+  implementation: gateValueSchema.optional(),
+  tests: gateValueSchema.optional(),
+  review: gateValueSchema.optional(),
+  deploy: gateValueSchema.optional()
+});
+const evidenceSchema = z.partialRecord(z.enum(GATE_FIELDS), z.strictObject({
+  label: z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/),
+  revision: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
+  link: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/).optional()
+}));
+const completionSchema = {
+  strict: z.boolean().optional(),
+  exception: z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/).optional()
+};
+const updateSchema = z.strictObject({
+  ...targetSchema,
+  ...completionSchema,
+  section: progressSectionSchema.optional(),
+  content: sectionContentSchema.optional(),
+  sections: z.partialRecord(progressSectionSchema, sectionContentSchema).optional(),
+  mode: z.enum(["replace", "append"]).optional(),
+  runtime: runtimeSchema.optional(),
+  status: z.enum(ALLOWED_STATUSES).optional(),
+  last_milestone: lastMilestoneSchema.optional(),
+  gates: gatesSchema.optional(),
+  evidence: evidenceSchema.optional()
+});
+
+async function loadTarget(selector: string, writing = false) {
+  let progressPath = selector;
+  let resolution: ProjectResolution;
+  let markdown: string;
+  try {
+    resolution = await resolveProject(selector, writing);
+    if (!resolution.project) return invalidRequest(resolution.error ?? "project not found");
+    progressPath = resolution.project.progressPath;
+    markdown = resolution.markdown ?? await readUtf8(progressPath);
+  } catch (error) {
+    return errorResult("read_failed", `Could not read ${progressPath}. ${String(error)}`, "Check the file or refresh_projects.");
+  }
+  const { project } = resolution.project;
+  const summary = resolution.markdown === undefined ? parseProjectSummary(markdown, progressPath) : resolution.project;
+  if (!isExplicitPath(selector) && ((selector === project && selector !== summary.project) || !isIndexable(summary))) {
+    await upsertIndexedProject(progressPath).catch(() => undefined);
+    return invalidRequest("The cached project name is no longer available. Verify the checkout and pass an exact path.");
+  }
+  return { progressPath, markdown };
+}
+
+function conflictResponse(markdown: string, options: ConflictOptions) {
+  const payload = conflictPayload(markdown, options);
+  return { ...jsonResult(payload), isError: true };
+}
+
+// All three MCP writers share one compare-and-swap and validation path. Build the
+// complete document in memory before publishing any change, including the first
+// (full, recoverable) version of a Done fold.
+export async function saveProgress(input: Record<string, unknown>) {
+  const parsed = updateSchema.safeParse(input);
+  if (!parsed.success) return invalidRequest(parsed.error.message);
+  const { project, section, content, sections, mode, expectedRevision, runtime, status,
+    last_milestone, gates, evidence, strict, exception } = parsed.data;
+  if ((section === undefined) !== (content === undefined) || (sections && section)) {
+    return invalidRequest("Supply section and content together, or a sections map.");
+  }
+  const entries = section ? [[section, content!] as const] : Object.entries(sections ?? {});
+  const gateUpdates = gateFrontmatterUpdates(gates ?? {});
+  if (!entries.length && !status && !last_milestone && !gateUpdates.length) {
+    return invalidRequest("Supply sections, status, last_milestone or at least one gate.");
+  }
+  if (mode === "append" && (section !== "Done" || !expectedRevision || !content?.trim())) {
+    return invalidRequest("Append needs a single Done section, nonempty content and expectedRevision.");
+  }
+  if (exception && !status) return invalidRequest("An exception needs a status.");
+  if (last_milestone) {
+    const error = validateLastMilestone(last_milestone);
+    if (error) return invalidRequest(error);
+  }
+  for (const key of GATE_FIELDS) {
+    if (evidence?.[key] && !gates?.[key]) return invalidRequest("Supply a gate value with its evidence.");
+  }
+
+  const target = await loadTarget(project, true);
+  if ("isError" in target) return target;
+  const { progressPath, markdown } = target;
+  const previous = parseFrontmatter(markdown);
+  const today = todayIso();
+  const updates = new Map<string, string>(gateUpdates);
+  for (const [key, value] of gateUpdates) {
+    const item = evidence?.[key.slice(5) as GateField];
+    if (item) updates.set(key + "_evidence", JSON.stringify({ ...item, result: value, at: new Date().toISOString() }));
+    else if (previous[key] !== value && previous[key + "_evidence"]) updates.set(key + "_evidence", "");
+  }
+  if (status) {
+    updates.set("status", status);
+    if (exception || previous.status_exception !== undefined) updates.set("status_exception", exception ?? "");
+  }
+  if (last_milestone) updates.set("last_milestone", last_milestone);
+
+  if (runtime || entries.length || status || last_milestone) {
+    for (const key of ["provider", "agent", "model", "effort"] as const) {
+      updates.set(key + "_last_used", runtime?.[key] ?? "unknown");
+    }
+    updates.set("runtime_updated", today);
+  } else if (previous.runtime_updated === undefined) {
+    updates.set("runtime_updated", String(previous.updated ?? "unknown"));
+  }
+  updates.set("updated", today);
+  const conflict = { section, sections: sections && Object.keys(sections), keys: [...updates.keys()] };
+  const expectedHash = expectedRevision ?? sha256(markdown);
+  if (expectedRevision && expectedRevision !== sha256(markdown)) return conflictResponse(markdown, conflict);
+
+  let full = markdown;
+  const operations: Record<string, string> = {};
+  try {
+    for (const [name, text] of entries) {
+      if (mode === "append") {
+        full = appendDone(full, text);
+        operations[name] = "appended";
+      } else {
+        const result = replaceSectionWithOperation(full, name, text);
+        operations[name] = result.operation;
+        full = result.markdown;
+      }
+    }
+    for (const [key, value] of updates) full = replaceFrontmatterValue(full, key, value);
+  } catch (error) {
+    return invalidRequest(error instanceof Error ? error.message : String(error));
+  }
+
+  const warnings = completionIssues(full);
+  if (warnings.length && strict && !exception) return errorResult("inconsistent_progress", warnings.join(" "),
+    "Correct the handoff or supply a status and an explicit exception.");
+  const done = operations.Done ? foldDoneSection(sectionContent(full, "Done") ?? "") : undefined;
+  if (done && done.kept.replace(/\r\n/g, "\n").length > MAX_SECTION_CONTENT_LENGTH) {
+    return invalidRequest("Done would exceed the section budget after safe folding. Shorten it or archive older evidence first.");
+  }
+  const archived = done?.archived ?? [];
+  let saved = full;
+  let archive: Awaited<ReturnType<typeof archiveFoldedItems>> = {};
+  try {
+    await withProgressWrite(progressPath, async () => {
+      if (!done || !archived.length) {
+        await writeFileAtomic(progressPath, full, expectedHash);
+      } else {
+        const shortened = replaceSectionWithOperation(full, "Done", done.kept).markdown;
+        const prior = sectionContent(markdown, "Done");
+        const retry = prior === sectionContent(full, "Done") || prior === sectionContent(shortened, "Done");
+        await writeFileAtomic(progressPath, full, expectedHash);
+        archive = await archiveFoldedItems(progressPath, archived, retry);
+        if (!archive.archiveError) {
+          await writeFileAtomic(progressPath, shortened, sha256(full));
+          saved = shortened;
+        }
+      }
+    });
+  } catch (error) {
+    if (error instanceof PendingCompactionError || error instanceof UnsupportedSchemaError) return invalidRequest(error.message);
+    if (!(error instanceof ProgressConflictError)) throw error;
+    const current = await readUtf8(progressPath);
+    if (!isExplicitPath(project) && !isIndexable(parseProjectSummary(current))) {
+      return invalidRequest("Project visibility changed. Verify the checkout and pass an exact path.");
+    }
+    return conflictResponse(current, conflict);
+  }
+
+  return savedResult(saved, progressPath, {
+    project, section, status, warnings,
+    operation: section ? operations[section] : undefined,
+    operations: sections && operations,
+    gates: gates && Object.fromEntries(gateUpdates),
+    archived: archive.unarchivedItems ? 0 : archived.length,
+    ...archive, updatedAt: new Date().toISOString()
+  });
+}
+
 export function createServer(): McpServer {
   const server = new McpServer({ name: "breadcrumbs", version: PACKAGE_VERSION });
 
   server.registerTool(
     "list_projects",
     {
-      description: "List compact summaries from the cached project index. Filter by status when needed.",
+      description: "List cached projects in name/path order. Filter by status or inbox. Pass nextCursor with the same filters for another page.",
       inputSchema: {
-        status: z.enum(ALLOWED_STATUSES).optional()
+        status: z.enum(ALLOWED_STATUSES).optional(),
+        inbox: z.enum(inboxFilters).optional(),
+        limit: z.number().int().min(1).max(DEFAULT_MAX_PROJECTS).optional(),
+        cursor: z.string().min(1).max(100).optional()
       }
     },
-    async ({ status }) => {
-      const text = await projectsJson(status ? (projectStatus) => projectStatus === status : undefined);
-      return successResult(JSON.parse(text), text);
+    async (options) => {
+      try {
+        const text = await projectsJson(undefined, options);
+        return successResult(JSON.parse(text), text);
+      } catch (error) {
+        return invalidRequest(error instanceof Error ? error.message : String(error));
+      }
     }
   );
 
   server.registerTool(
     "refresh_projects",
     {
-      description: "Refresh the project index by scanning PROJECT_PROGRESS_ROOTS for project-progress/Progress.md files. Only folders under those roots are scanned; the result's hint explains an empty or partial index. Roots are read at server start, so changing them needs a session restart."
+      description: "Refresh the project index by scanning PROJECT_PROGRESS_ROOTS for project-progress/Progress.md files. Outside those roots, refresh only rechecks visibility of previously registered local notes. The result's hint explains an empty or partial index. Roots are read at server start, so changing them needs a session restart."
     },
     async () => {
       const text = await refreshProjectsJson();
@@ -453,178 +696,48 @@ export function createServer(): McpServer {
   server.registerTool(
     "read_project_progress",
     {
-      description: "Read one compact project progress summary.",
-      inputSchema: {
-        project: projectSelectorSchema
-      }
+      description: "Read a bounded handoff and revision. Request a named section for its full content. Reuse expectedRevision to pin a follow-up read.",
+      inputSchema: z.strictObject({ ...targetSchema, section: z.enum([...ALLOWED_PROGRESS_SECTIONS, "Verification"]).optional() })
     },
-    async ({ project }) => {
-      const resolution = await resolveProject(project);
-      if (resolution.error) return invalidRequest(resolution.error);
-      // The index is a cache that only MCP writes refresh; resuming from it would hide hand edits to Progress.md.
-      let current: ProjectSummary;
-      try {
-        current = parseProjectSummary(await readUtf8(resolution.project!.progressPath), resolution.project!.progressPath);
-      } catch {
-        return errorResult("read_failed", `Could not read ${resolution.project!.progressPath}.`, "Check that the file exists, or run refresh_projects.");
-      }
-      return jsonResult(boundProjectSummaries([current])[0]);
+    async ({ project, section, expectedRevision }) => {
+      const target = await loadTarget(project);
+      if ("isError" in target) return target;
+      const { progressPath, markdown } = target;
+      await upsertIndexedProject(progressPath).catch(() => undefined);
+      if (expectedRevision && expectedRevision !== sha256(markdown)) return conflictResponse(markdown, { section });
+      const resume = await buildResume(markdown, progressPath, section);
+      return jsonResult({ ...resume, ...boundProjectSummaries([resume])[0] });
     }
   );
 
   server.registerTool(
     "update_project_progress",
     {
-      description: "Replace or append a named section in a project's Progress.md.",
-      inputSchema: {
-        project: projectSelectorSchema,
-        section: progressSectionSchema,
-        content: sectionContentSchema
-      }
+      description: "Replace or create a section using section and content, or save several named sections as a map. Include expectedRevision from a read to avoid overwriting newer work. Only Done supports mode=append, with expectedRevision. Optionally save runtime, status, gates and evidence together.",
+      inputSchema: updateSchema
     },
-    async ({ project, section, content }) => {
-      const sectionError = validateSectionName(section);
-      if (sectionError) return invalidRequest(sectionError);
-      const contentError = validateSectionContent(content);
-      if (contentError) return invalidRequest(contentError);
-
-      const resolution = await resolveProject(project);
-      if (resolution.error) return invalidRequest(resolution.error);
-      const match = resolution.project!;
-
-      const markdown = await readUtf8(match.progressPath);
-      const expectedHash = sha256(markdown);
-
-      let sectionContent = content;
-      let archived: string[] = [];
-      if (section === "Done") {
-        const fold = foldDoneSection(content);
-        sectionContent = fold.kept;
-        archived = fold.archived;
-      }
-
-      const result = replaceSectionWithOperation(markdown, section, sectionContent);
-      const updated = replaceFrontmatterValue(result.markdown, "updated", todayIso());
-
-      let saved = updated;
-      let archive: Awaited<ReturnType<typeof archiveFoldedItems>> = {};
-      try {
-        if (!archived.length) {
-          await writeFileAtomic(match.progressPath, updated, expectedHash);
-        } else {
-          const receipt = path.join(path.dirname(match.progressPath), ".breadcrumbs-compact.json");
-          await enqueueWrite(receipt, async () => {
-            if (await pathExists(receipt)) throw new Error("Finish the interrupted compact --write before folding Done.");
-            const full = replaceFrontmatterValue(
-              replaceSectionWithOperation(markdown, section, content).markdown, "updated", todayIso()
-            );
-            const previous = extractSection(markdown, section);
-            const retry = previous === extractSection(full, section) || previous === extractSection(updated, section);
-            await writeFileAtomic(match.progressPath, full, expectedHash);
-            archive = await archiveFoldedItems(match.progressPath, archived, retry);
-            if (archive.archiveError) saved = full;
-            else await writeFileAtomic(match.progressPath, updated, sha256(full));
-          });
-        }
-      } catch (error) {
-        return await conflictResult(error, match.progressPath, { section });
-      }
-
-      return savedResult(saved, match.progressPath, {
-        operation: result.operation,
-        project,
-        section,
-        archived: archive.unarchivedItems ? 0 : archived.length,
-        ...archive,
-        updatedAt: new Date().toISOString()
-      });
-    }
+    async input => saveProgress(input)
   );
 
   server.registerTool(
     "mark_project_status",
     {
-      description: "Update frontmatter status and last_milestone in a project's Progress.md.",
-      inputSchema: {
-        project: projectSelectorSchema,
-        status: z.enum(ALLOWED_STATUSES),
-        last_milestone: lastMilestoneSchema
-      }
+      description: "Set status and last_milestone. Use expectedRevision from a read. Set strict to reject contradictory states unless an exception explains why.",
+      inputSchema: z.strictObject({
+        ...targetSchema, ...completionSchema, status: z.enum(ALLOWED_STATUSES),
+        last_milestone: lastMilestoneSchema, runtime: runtimeSchema.optional()
+      })
     },
-    async ({ project, status, last_milestone }) => {
-      const milestoneError = validateLastMilestone(last_milestone);
-      if (milestoneError) return invalidRequest(milestoneError);
-
-      const resolution = await resolveProject(project);
-      if (resolution.error) return invalidRequest(resolution.error);
-      const match = resolution.project!;
-
-      const markdown = await readUtf8(match.progressPath);
-      const expectedHash = sha256(markdown);
-      const withStatus = replaceFrontmatterValue(markdown, "status", status);
-      const updated = replaceFrontmatterValue(
-        replaceFrontmatterValue(withStatus, "last_milestone", last_milestone),
-        "updated",
-        todayIso()
-      );
-
-      try {
-        await writeFileAtomic(match.progressPath, updated, expectedHash);
-      } catch (error) {
-        return await conflictResult(error, match.progressPath, {
-          keys: ["status", "last_milestone"]
-        });
-      }
-
-      return savedResult(updated, match.progressPath, { project, status });
-    }
+    async input => saveProgress(input)
   );
 
   server.registerTool(
     "set_project_gates",
     {
-      description:
-        "Set verification gates (implementation, tests, review, deploy) in a project's Progress.md frontmatter. Only supplied gates are written.",
-      inputSchema: {
-        project: projectSelectorSchema,
-        implementation: gateValueSchema.optional(),
-        tests: gateValueSchema.optional(),
-        review: gateValueSchema.optional(),
-        deploy: gateValueSchema.optional()
-      }
+      description: "Set one or more gates and optional evidence for those gates. Use expectedRevision to protect intervening changes.",
+      inputSchema: z.strictObject({ ...targetSchema, ...gatesSchema.shape, evidence: evidenceSchema.optional() })
     },
-    async ({ project, implementation, tests, review, deploy }) => {
-      const updates = gateFrontmatterUpdates({ implementation, tests, review, deploy });
-      if (updates.length === 0) {
-        return invalidRequest("at least one gate must be supplied");
-      }
-
-      const resolution = await resolveProject(project);
-      if (resolution.error) return invalidRequest(resolution.error);
-      const match = resolution.project!;
-
-      const markdown = await readUtf8(match.progressPath);
-      const expectedHash = sha256(markdown);
-
-      let updated = markdown;
-      for (const [key, value] of updates) {
-        updated = replaceFrontmatterValue(updated, key, value);
-      }
-      updated = replaceFrontmatterValue(updated, "updated", todayIso());
-
-      try {
-        await writeFileAtomic(match.progressPath, updated, expectedHash);
-      } catch (error) {
-        return await conflictResult(error, match.progressPath, {
-          keys: updates.map(([key]) => key)
-        });
-      }
-
-      return savedResult(updated, match.progressPath, {
-        project,
-        gates: Object.fromEntries(updates)
-      });
-    }
+    async ({ project, expectedRevision, evidence, ...gates }) => saveProgress({ project, expectedRevision, evidence, gates })
   );
 
   return server;
