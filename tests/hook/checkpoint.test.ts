@@ -222,11 +222,9 @@ describe("resolveDrift", () => {
     const base = "1".repeat(40);
     const { git } = stubGit({
       "rev-parse HEAD": head,
+      [`rev-list --left-right --count ${base}...${head}`]: null,
       [`cat-file -e ${base}^{commit}`]: "",
-      "rev-parse --abbrev-ref HEAD": "main",
-      [`merge-base --is-ancestor ${base} ${head}`]: null,
-      [`merge-base --is-ancestor ${head} ${base}`]: null,
-      [`rev-list --left-right --count ${base}...${head}`]: null
+      "rev-parse --abbrev-ref HEAD": "main"
     });
 
     const status = resolveDrift("/repo", base, git);
@@ -245,20 +243,27 @@ describe("resolveDrift", () => {
     expect(status).toMatchObject({ kind: "ahead", branch: "(detached)" });
   });
 
-  it("falls back to 0 commitsBehind when rev-list --count fails on the ahead path", () => {
+  it("returns none when rev-list reports 0 and 0", () => {
     const head = "f".repeat(40);
     const base = "1".repeat(40);
     const { git } = stubGit({
       "rev-parse HEAD": head,
-      [`cat-file -e ${base}^{commit}`]: "",
-      "rev-parse --abbrev-ref HEAD": "main",
-      [`merge-base --is-ancestor ${base} ${head}`]: "",
-      [`rev-list --count ${base}..${head}`]: null,
-      [`diff --name-only ${base}..${head}`]: ""
+      [`rev-list --left-right --count ${base}...${head}`]: "0\t0\n"
     });
 
-    const status = resolveDrift("/repo", base, git);
+    expect(resolveDrift("/repo", base, git)).toEqual({ kind: "none" });
+  });
 
-    expect(status).toMatchObject({ kind: "ahead", commitsBehind: 0 });
+  it("returns unknown for malformed rev-list counts or option-like base commits", () => {
+    const head = "f".repeat(40);
+    const base = "1".repeat(40);
+    const { git } = stubGit({
+      "rev-parse HEAD": head,
+      [`rev-list --left-right --count ${base}...${head}`]: "bad\n",
+      "rev-parse --abbrev-ref HEAD": "main"
+    });
+
+    expect(resolveDrift("/repo", base, git)).toEqual({ kind: "unknown", head, branch: "main" });
+    expect(resolveDrift("/repo", "--all", git)).toEqual({ kind: "unknown", head, branch: "main" });
   });
 });

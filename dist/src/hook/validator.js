@@ -7,16 +7,62 @@ import { pathExists } from "../fs-util.js";
 import { ALLOWED_PROGRESS_SECTIONS, validateFrontmatter } from "./schema.js";
 const SECRET_PATTERNS = [
     ["OpenAI-style API key", /\bsk-[A-Za-z0-9_-]{16,}\b/],
-    ["GitHub token", /\bgh(?:p|o|u|s|r)_[A-Za-z0-9_]{20,}\b/],
-    ["generic password assignment", /\b(?:password|passwd|pwd)\b\s*[:=]\s*['"]?[^'"\s]+/i]
+    ["GitHub token", /\b(?:gh(?:p|o|u|s|r)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{22,})\b/],
+    ["AWS access key", /\bAKIA[0-9A-Z]{16}\b/],
+    ["Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/],
+    ["Google API key", /\bAIza[0-9A-Za-z_-]{35}\b/],
+    ["private key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/]
 ];
+const PASSWORD_ASSIGNMENT_RE = /\b(?:password|passwd|pwd)\b\s*[:=]\s*(['"]?)([^\s'"]+)\1/gi;
+const PASSWORD_PLACEHOLDERS = new Set([
+    "none",
+    "null",
+    "n/a",
+    "redacted",
+    "changeme",
+    "placeholder",
+    "example",
+    "todo",
+    "tbd",
+    "true",
+    "false",
+    "empty"
+]);
+function isPlaceholderPassword(value) {
+    if (PASSWORD_PLACEHOLDERS.has(value.toLowerCase()))
+        return true;
+    if (/^\*+$/.test(value))
+        return true;
+    if (/^<[^<>]+>$/.test(value))
+        return true;
+    if (/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/.test(value))
+        return true;
+    return false;
+}
+export function findSecretLabels(text) {
+    const labels = [];
+    for (const [label, pattern] of SECRET_PATTERNS) {
+        if (pattern.test(text))
+            labels.push(label);
+    }
+    PASSWORD_ASSIGNMENT_RE.lastIndex = 0;
+    let match;
+    while ((match = PASSWORD_ASSIGNMENT_RE.exec(text)) !== null) {
+        if (!isPlaceholderPassword(match[2])) {
+            labels.push("generic password assignment");
+            break;
+        }
+    }
+    return labels;
+}
 async function findSecretFiles(progressPath, markdown) {
     const dir = path.dirname(progressPath);
-    const findings = SECRET_PATTERNS.map(([label, pattern]) => ({ label, pattern, files: [] }));
+    const byLabel = new Map();
     function scan(name, text) {
-        for (const { pattern, files } of findings) {
-            if (pattern.test(text))
-                files.push(name);
+        for (const label of findSecretLabels(text)) {
+            const files = byLabel.get(label) ?? [];
+            files.push(name);
+            byLabel.set(label, files);
         }
     }
     scan(path.basename(progressPath), markdown);
@@ -35,8 +81,8 @@ async function findSecretFiles(progressPath, markdown) {
     catch {
         // directory unreadable: scan Progress.md only
     }
-    return findings.filter(({ files }) => files.length > 0)
-        .map(({ label, files }) => `Found secret-like value: ${label} (${files.join(", ")})`);
+    return [...byLabel.entries()]
+        .map(([label, files]) => `Found secret-like value: ${label} (${files.join(", ")})`);
 }
 export async function validateProgressFile(progressPath) {
     if (!(await pathExists(progressPath))) {

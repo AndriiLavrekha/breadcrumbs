@@ -30,8 +30,21 @@ describe("discoverProjects", () => {
       exclude: DEFAULT_DISCOVERY_EXCLUDES
     });
 
-    expect(DEFAULT_DISCOVERY_EXCLUDES).toEqual(expect.arrayContaining([".cache", ".venv", "dist"]));
+    expect(DEFAULT_DISCOVERY_EXCLUDES).toEqual(expect.arrayContaining([".cache", ".venv", "dist", "build", "target", ".next", "__pycache__", "coverage"]));
     expect(result.projects.some((project) => project.project === "Valid Fixture")).toBe(true);
     expect(result.diagnostics.skippedRoots).toContain("tests/missing-root");
+  });
+
+  it("deduplicates equivalent root spellings without losing original casing", async () => {
+    const root = path.resolve("tests/fixtures");
+    const alternate = process.platform === "win32" ? root.toUpperCase() : root;
+    const result = await discoverProjectsWithDiagnostics({
+      projectRoots: [root, alternate],
+      exclude: DEFAULT_DISCOVERY_EXCLUDES
+    });
+
+    const validMatches = result.projects.filter((project) => project.project === "Valid Fixture");
+    expect(validMatches).toHaveLength(1);
+    expect(validMatches[0].progressPath.startsWith(root)).toBe(true);
   });
 });

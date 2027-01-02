@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { handlePreCommit, handlePreEdit, handleSessionStart, handleStop, handleUserPromptSubmit, providerFromArgv, runHook } from "../../src/hook/cc-adapter.js";
+import { handlePreCommit, handlePreEdit, handleSessionStart, handleStop, handleUserPromptSubmit, providerFromArgv, runHook, sessionStateDir } from "../../src/hook/cc-adapter.js";
 import { validateProgressFile } from "../../src/hook/validator.js";
 import { parseFrontmatter, parseProjectSummary } from "../../src/mcp/markdown.js";
 import { replaceFrontmatterValue } from "../../src/mcp/writer.js";
@@ -715,7 +715,7 @@ describe("cc-adapter stop reminder", () => {
 // never produces through its public entry points.
 function sessionStatePathFor(cwd: string, sessionId: string): string {
   const safe = sha256(JSON.stringify([normalizeProjectPath(cwd), sessionId]));
-  return path.join(os.tmpdir(), "awesome-progress-tracker", "sessions", `${safe}.json`);
+  return path.join(sessionStateDir(), `${safe}.json`);
 }
 
 async function dropSessionBodyHash(cwd: string, sessionId: string): Promise<string> {
@@ -1774,8 +1774,9 @@ describe("cc-adapter project state writes", () => {
 describe("cc-adapter session state cleanup", () => {
   it("removes session state files older than 30 days at SessionStart", async () => {
     await withTrackerHome(async () => {
-      const sessionsDir = path.join(os.tmpdir(), "awesome-progress-tracker", "sessions");
+      const sessionsDir = sessionStateDir();
       await fs.mkdir(sessionsDir, { recursive: true });
+      await fs.rm(path.join(sessionsDir, ".last-prune"), { force: true });
       const oldFile = path.join(sessionsDir, `old-${Date.now()}.json`);
       const recentFile = path.join(sessionsDir, `recent-${Date.now()}.json`);
       await fs.writeFile(oldFile, "{}", "utf-8");
@@ -1789,6 +1790,24 @@ describe("cc-adapter session state cleanup", () => {
 
       await expect(fs.access(oldFile)).rejects.toThrow();
       await expect(fs.access(recentFile)).resolves.toBeUndefined();
+    });
+  });
+
+  it("skips scanning when the prune marker is fresh", async () => {
+    await withTrackerHome(async () => {
+      const sessionsDir = sessionStateDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      await fs.writeFile(path.join(sessionsDir, ".last-prune"), String(Date.now()), "utf-8");
+      const oldFile = path.join(sessionsDir, `throttled-${Date.now()}.json`);
+      await fs.writeFile(oldFile, "{}", "utf-8");
+      const longAgo = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+      await fs.utimes(oldFile, longAgo, longAgo);
+
+      const dir = await makeRepo();
+      await handleSessionStart({ cwd: dir, session_id: `sess-throttle-${Date.now()}`, source: "startup" });
+
+      await expect(fs.access(oldFile)).resolves.toBeUndefined();
+      await fs.rm(oldFile, { force: true });
     });
   });
 });

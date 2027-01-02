@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkProgressHealth, summarizeProblems, validateProgressFile } from "../../src/hook/validator.js";
+import { checkProgressHealth, findSecretLabels, summarizeProblems, validateProgressFile } from "../../src/hook/validator.js";
 
 describe("validateProgressFile", () => {
   it("returns no errors for the valid fixture", async () => {
@@ -55,6 +55,17 @@ describe("validateProgressFile", () => {
   it("reports when the progress file is missing", async () => {
     const errors = await validateProgressFile("tests/fixtures/does-not-exist/Progress.md");
     expect(errors[0]).toContain("Progress file not found");
+  });
+
+  it("detects additional secret kinds and skips placeholder passwords", () => {
+    expect(findSecretLabels("AKIAIOSFODNN7EXAMPLE")).toEqual(["AWS access key"]);
+    expect(findSecretLabels("github_pat_11AAAAAA00000000000000_abcdefghijklmnop")).toEqual(["GitHub token"]);
+    expect(findSecretLabels("xoxb-1234567890-abcdef")).toEqual(["Slack token"]);
+    expect(findSecretLabels("AIzaSyA12345678901234567890123456789012")).toEqual(["Google API key"]);
+    expect(findSecretLabels("-----BEGIN OPENSSH PRIVATE KEY-----")).toEqual(["private key"]);
+    expect(findSecretLabels("password: none\npassword: <redacted>\npassword: \"\"\npassword: $DB_PASS\npassword: ***")).toEqual([]);
+    expect(findSecretLabels("password: one")).toEqual(["generic password assignment"]);
+    expect(findSecretLabels("password: two")).toEqual(["generic password assignment"]);
   });
 });
 

@@ -99,4 +99,10 @@ describe("archive recovery", () => {
     await expect(compactProject(options)).rejects.toThrow(/reconcil|manual/i);
     expect(await fs.readFile(file, "utf8")).toBe(edited);
   });
+
+  it.each(["{", "[]", "null", '{"after":"x","sources":[]}'])("reports interrupted compaction for corrupt receipt %s", async (content) => {
+    const options = await fixture();
+    await fs.writeFile(path.join(options.dir, ".breadcrumbs-compact.json"), content, "utf-8");
+    await expect(compactProject(options)).rejects.toThrow(/Interrupted compaction/);
+  });
 });

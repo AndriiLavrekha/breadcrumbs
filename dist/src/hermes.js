@@ -20,30 +20,38 @@ export const defaultCommandRunner = async (command, args, options = {}) => {
     child.stderr.on("data", (chunk) => {
         stderrChunks.push(chunk);
     });
+    child.stdin.on("error", () => undefined);
     if (options.stdin !== undefined) {
         child.stdin.write(options.stdin);
     }
     child.stdin.end();
     return await new Promise((resolve, reject) => {
-        child.on("error", reject);
+        let settled = false;
+        const finish = (fn) => {
+            if (settled)
+                return;
+            settled = true;
+            if (timeoutId)
+                clearTimeout(timeoutId);
+            fn();
+        };
+        child.on("error", (error) => finish(() => reject(error)));
         if (options.timeout !== undefined) {
             timeoutId = setTimeout(() => {
                 child.kill();
-                reject(new Error(`Command timed out after ${options.timeout}ms: ${command}`));
+                finish(() => reject(new Error(`Command timed out after ${options.timeout}ms: ${command}`)));
             }, options.timeout);
         }
         child.on("close", (code, signal) => {
-            if (timeoutId)
-                clearTimeout(timeoutId);
             const stdout = Buffer.concat(stdoutChunks).toString("utf-8");
             const stderr = Buffer.concat(stderrChunks).toString("utf-8");
             if (code === 0) {
-                resolve({ stdout, stderr });
+                finish(() => resolve({ stdout, stderr }));
                 return;
             }
-            reject(new Error(signal
+            finish(() => reject(new Error(signal
                 ? `Command failed with signal ${signal}: ${command}`
-                : `Command failed with exit code ${code ?? "unknown"}: ${command}\n${stderr || stdout}`.trimEnd()));
+                : `Command failed with exit code ${code ?? "unknown"}: ${command}\n${stderr || stdout}`.trimEnd())));
         });
     });
 };

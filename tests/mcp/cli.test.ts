@@ -1934,4 +1934,28 @@ describe("doctor index check", () => {
 
     expect(check.ok).toBe(false);
   });
+
+  it("reports status without crashing when Claude config or plugin registry JSON is malformed", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-corrupt-status-"));
+    await fs.mkdir(path.join(home, ".claude", "plugins"), { recursive: true });
+    await fs.writeFile(path.join(home, ".claude.json"), "{", "utf-8");
+    await fs.writeFile(path.join(home, ".claude", "plugins", "installed_plugins.json"), "{", "utf-8");
+
+    const status = await readStatus({ agent: "claude", homeDir: home });
+    expect(status.mcpConfigured).toBe(false);
+    expect(status.pluginInstalled).toBe(false);
+
+    const doctor = await runDoctor({ agent: "claude", homeDir: home, commandRunner: runner });
+    expect(doctor.ok).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("reads symlinked Claude config files in status", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-symlink-status-"));
+    const target = path.join(home, "dotfiles-claude.json");
+    await fs.writeFile(target, JSON.stringify({ mcpServers: { breadcrumbs: { command: "npx" } } }), "utf-8");
+    await fs.symlink(target, path.join(home, ".claude.json"));
+
+    const status = await readStatus({ agent: "claude", homeDir: home });
+    expect(status.mcpConfigured).toBe(true);
+  });
 });

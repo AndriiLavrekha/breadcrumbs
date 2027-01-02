@@ -322,17 +322,37 @@ export async function changeManagedFiles(
   });
 }
 
+async function readStatusFile(file: string): Promise<string | undefined> {
+  try {
+    if (!(await fs.stat(file)).isFile()) return undefined;
+    return await readUtf8(file);
+  } catch {
+    return undefined;
+  }
+}
+
 async function fileContains(filePath: string, value: string): Promise<boolean> {
-  if (!(await pathExists(filePath))) return false;
-  const content = await fs.readFile(filePath, "utf-8");
+  const content = await readStatusFile(filePath);
+  if (content === undefined) return false;
   const legacy = LEGACY_MARKERS[value];
   return content.includes(value) || Boolean(legacy && content.includes(legacy[0]));
 }
 
 // Claude Code records plugins in installed_plugins.json; a breadcrumbs entry with a present install path counts.
-export async function claudePluginInstalled(homeDir: string): Promise<{ installed: boolean; version?: string; error?: string }> {
+export async function claudePluginInstalled(
+  homeDir: string,
+  lenientJson = false
+): Promise<{ installed: boolean; version?: string; error?: string }> {
   const file = path.join(profileId("claude", homeDir), "plugins", "installed_plugins.json");
-  const registry = jsonObject(file, await snapshot(file) ?? "");
+  const raw = await readStatusFile(file);
+  if (raw === undefined) return { installed: false };
+  let registry: Record<string, unknown>;
+  try {
+    registry = jsonObject(file, raw);
+  } catch (error) {
+    if (lenientJson) return { installed: false };
+    throw error;
+  }
   const plugins = registry.plugins;
   if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return { installed: false };
   for (const [key, entries] of Object.entries(plugins)) {
@@ -340,8 +360,14 @@ export async function claudePluginInstalled(homeDir: string): Promise<{ installe
     for (const entry of entries) {
       if (!entry || (entry.scope !== undefined && entry.scope !== "user")) continue;
       if (typeof entry.installPath === "string" && await pathExists(entry.installPath)) {
-        const settings = await snapshot(path.join(profileId("claude", homeDir), "settings.json"));
-        const enabled = settings && JSON.parse(settings)?.enabledPlugins?.["breadcrumbs@breadcrumbs"];
+        const settings = await readStatusFile(path.join(profileId("claude", homeDir), "settings.json"));
+        let enabled: unknown;
+        try {
+          enabled = settings ? JSON.parse(settings)?.enabledPlugins?.["breadcrumbs@breadcrumbs"] : undefined;
+        } catch (error) {
+          if (!lenientJson) throw error;
+          enabled = undefined;
+        }
         const server = path.join(entry.installPath, "dist/src/mcp/server.js");
         const error = enabled !== true ? "Claude Code plugin is disabled or enablement is unknown."
           : !(await fs.stat(server).catch(() => undefined))?.isFile() ? "Claude Code plugin MCP runtime is missing." : undefined;
@@ -394,14 +420,26 @@ export async function managedBootstrapMatches(agent: AgentTarget, file: string, 
   }
 }
 
-export async function fileProviderStatus(agent: AgentTarget, homeDir: string, options: StatusOptions, projectProgress: string): Promise<StatusResult & { pluginVersion?: string; pluginError?: string }> {
+export async function fileProviderStatus(
+  agent: AgentTarget,
+  homeDir: string,
+  options: StatusOptions,
+  projectProgress: string,
+  lenientJson = false
+): Promise<StatusResult & { pluginVersion?: string; pluginError?: string }> {
   const { bootstrap, mcpConfig, skill, legacySkill } = providerFiles(agent, homeDir, options);
   const projectScope = options.scope === "project";
   const projectInitialized = await pathExists(projectProgress);
   const bootstrapInstalled = !projectScope && !!bootstrap && await fileContains(bootstrap, BOOTSTRAP_START);
   if (agent === "claude" || agent === "agy" || projectScope) {
-    const plugin = agent === "claude" && !projectScope ? await claudePluginInstalled(homeDir) : undefined;
-    const { mcpServers } = jsonObject(mcpConfig, await snapshot(mcpConfig) ?? "");
+    const plugin = agent === "claude" && !projectScope ? await claudePluginInstalled(homeDir, lenientJson) : undefined;
+    let mcpServers: unknown;
+    try {
+      mcpServers = jsonObject(mcpConfig, await readStatusFile(mcpConfig) ?? "").mcpServers;
+    } catch (error) {
+      if (!lenientJson) throw error;
+      mcpServers = undefined;
+    }
     return {
       agent, projectInitialized, bootstrapInstalled,
       mcpConfigured: Boolean(mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers) &&

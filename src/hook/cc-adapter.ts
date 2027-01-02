@@ -1,8 +1,8 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, readUtf8, writeTextAtomic } from "../fs-util.js";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { isMainModule, pathExists, readUtf8, writeTextAtomic } from "../fs-util.js";
+import { fileURLToPath } from "node:url";
 import { bodyHash, sha256 } from "../hash.js";
 import { withProgressWrite } from "../compact-write.js";
 import { upsertIndexedProject } from "../mcp/index.js";
@@ -12,11 +12,13 @@ import { normalizeProjectPath, readProjectTrackingState, setProjectTrackingState
 import { buildResume } from "../resume.js";
 import { defaultGitRunner as git, readCheckpoint } from "./checkpoint.js";
 import { renderGates } from "./checkpoint-render.js";
-import { saveTreeHint } from "./drift.js";
+import { saveTreeHint, sessionStateDir } from "./drift.js";
 import { progressPathFor, resolveProjectRoot } from "./project-root.js";
 import { checkFreshness } from "./freshness.js";
 import { analyzeGitCommand, type GitCommitInvocation } from "./git-command.js";
-import { CLEAN_TREE, committedSince, headReflogSize, treeFingerprint } from "./work-evidence.js";
+import { CLEAN_TREE, committedSince, headReflogSize, inspectWorktree, readGitMeta, type GitMeta, type WorktreeInspection } from "./work-evidence.js";
+
+export { sessionStateDir };
 import { checkProgressHealth, EDIT_HINT, summarizeProblems, validateProgressFile } from "./validator.js";
 import type { HealthFinding } from "./validator.js";
 
@@ -77,10 +79,6 @@ async function initializationGuidance(cwd: string, hookEventName: string): Promi
   };
 }
 
-function sessionStateDir(): string {
-  return path.join(os.tmpdir(), "awesome-progress-tracker", "sessions");
-}
-
 function sessionStatePath(cwd: string, sessionId: string): string {
   const key = sha256(JSON.stringify([normalizeProjectPath(cwd), sessionId]));
   return path.join(sessionStateDir(), key + ".json");
@@ -114,29 +112,46 @@ async function readSessionState(cwd: string, sessionId: string | undefined): Pro
 }
 
 async function writeSessionState(cwd: string, sessionId: string, state: SessionState): Promise<void> {
-  await fs.mkdir(sessionStateDir(), { recursive: true });
+  await fs.mkdir(sessionStateDir(), { recursive: true, mode: 0o700 });
   await writeTextAtomic(sessionStatePath(cwd, sessionId), JSON.stringify(state));
 }
 
 const SESSION_STATE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const SESSION_PRUNE_CONCURRENCY = 16;
 
 // Nothing else deletes these files and Windows does not clean %TEMP% by itself.
 async function pruneSessionState(now: number = Date.now()): Promise<void> {
   try {
     const dir = sessionStateDir();
-    for (const name of await fs.readdir(dir)) {
-      if (!name.endsWith(".json")) continue;
-      const file = path.join(dir, name);
-      const { mtimeMs } = await fs.stat(file);
-      if (now - mtimeMs > SESSION_STATE_MAX_AGE_MS) await fs.rm(file, { force: true });
+    const marker = path.join(dir, ".last-prune");
+    const markerStat = await fs.stat(marker).catch(() => undefined);
+    if (markerStat && now - markerStat.mtimeMs < SESSION_PRUNE_INTERVAL_MS) return;
+
+    let names: string[];
+    try {
+      names = (await fs.readdir(dir)).filter((name) => name.endsWith(".json"));
+    } catch {
+      return;
     }
+
+    await writeTextAtomic(marker, String(now)).catch(() => undefined);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(SESSION_PRUNE_CONCURRENCY, names.length) }, async () => {
+      while (next < names.length) {
+        const file = path.join(dir, names[next++]);
+        try {
+          const { mtimeMs } = await fs.stat(file);
+          if (now - mtimeMs > SESSION_STATE_MAX_AGE_MS) await fs.rm(file, { force: true });
+        } catch {
+          // racing deletion or unreadable file must not abort pruning other entries
+        }
+      }
+    });
+    await Promise.all(workers);
   } catch {
     // best effort only
   }
-}
-
-function currentHead(cwd: string): string | undefined {
-  return git(cwd, ["rev-parse", "HEAD"])?.trim() || undefined;
 }
 
 interface HandoffFields {
@@ -173,7 +188,9 @@ async function recordSessionStart(
   cwd: string,
   source: string | undefined,
   markdown: string | undefined,
-  pending: boolean
+  pending: boolean,
+  meta: GitMeta,
+  worktree?: WorktreeInspection
 ): Promise<boolean> {
   if (!sessionId) return true;
   try {
@@ -184,13 +201,13 @@ async function recordSessionStart(
     await writeSessionState(cwd, sessionId, {
       startedAt: new Date().toISOString(),
       cwd,
-      headAtStart: currentHead(cwd),
+      headAtStart: meta.head,
       // Stop does nothing without Progress.md, so skip the git scans there; a project initialized mid-session
       // falls back to comparing HEAD and a clean tree.
       open: !pending,
       ...(markdown === undefined ? {} : {
-        reflogBytesAtStart: await headReflogSize(cwd),
-        treeAtStart: await treeFingerprint(cwd),
+        reflogBytesAtStart: meta.inGit ? await headReflogSize(cwd, meta.reflogPath) : undefined,
+        treeAtStart: worktree?.fingerprint,
         original: handoffFields(markdown),
         bodyHash: bodyHash(markdown)
       })
@@ -275,7 +292,8 @@ async function bestEffortRecordSessionEnd(
   progressPath: string,
   sessionId: string,
   markdown: string,
-  tree: string | undefined,
+  meta: GitMeta,
+  worktree?: WorktreeInspection,
   provider?: string
 ): Promise<boolean> {
   try {
@@ -283,7 +301,11 @@ async function bestEffortRecordSessionEnd(
     let updated = replaceFrontmatterValue(markdown, "handoff", "clean");
     updated = replaceFrontmatterValue(updated, "session_id", sessionId);
 
-    const fields = readCheckpoint(cwd, new Date());
+    const fields = readCheckpoint(cwd, new Date(), git, {
+      head: meta.head ?? null,
+      branch: meta.branch,
+      dirty: worktree?.dirty
+    });
     if (fields) {
       updated = replaceFrontmatterValue(updated, "base_commit", fields.base_commit);
       updated = replaceFrontmatterValue(updated, "base_branch", fields.base_branch);
@@ -303,7 +325,7 @@ async function bestEffortRecordSessionEnd(
     // That is the correct outcome to swallow: their content is newer and
     // must not be clobbered by our stamp.
     await writeHandoff(progressPath, markdown, updated);
-    if (fields) await saveTreeHint(cwd, fields.base_commit, fields.checkpoint_at, tree).catch(() => undefined);
+    if (fields) await saveTreeHint(cwd, fields.base_commit, fields.checkpoint_at, worktree?.fingerprint).catch(() => undefined);
     return true;
   } catch {
     // Best effort only: a recording failure must never fail a session.
@@ -351,7 +373,9 @@ export async function handleSessionStart(event: HookEvent): Promise<HookResult> 
   await pruneSessionState();
   const markdown = await pathExists(progressPath) ? await fs.readFile(progressPath, "utf-8") : undefined;
   const pending = await pendingCompaction(progressPath);
-  const fresh = await recordSessionStart(event.session_id, cwd, event.source, markdown, pending);
+  const meta = readGitMeta(cwd);
+  const worktree = markdown !== undefined && meta.inGit ? await inspectWorktree(cwd, meta.toplevel) : undefined;
+  const fresh = await recordSessionStart(event.session_id, cwd, event.source, markdown, pending, meta, worktree);
 
   if (markdown === undefined) {
     return await initializationGuidance(cwd, "SessionStart");
@@ -627,15 +651,16 @@ export async function handleStop(event: HookEvent, options: HandleStopOptions = 
   // since start or an uncommitted tree outside project-progress/ that differs from the one at start. Without
   // git there is no other evidence, so an edited Progress.md body counts there; in a git repo a progress-only
   // edit is deliberately not meaningful work (ADR 0006).
-  const head = currentHead(cwd);
+  const meta = readGitMeta(cwd);
   const committed =
     sessionState.reflogBytesAtStart === undefined
       ? undefined
-      : await committedSince(cwd, sessionState.reflogBytesAtStart);
-  const madeCommits = committed ?? Boolean(sessionState.headAtStart && head && head !== sessionState.headAtStart);
-  const tree = await treeFingerprint(cwd);
+      : await committedSince(cwd, sessionState.reflogBytesAtStart, meta.reflogPath);
+  const madeCommits = committed ?? Boolean(sessionState.headAtStart && meta.head && meta.head !== sessionState.headAtStart);
+  const worktree = meta.inGit ? await inspectWorktree(cwd, meta.toplevel) : undefined;
+  const tree = worktree?.fingerprint;
   const treeChanged = tree !== undefined && tree !== (sessionState.treeAtStart ?? CLEAN_TREE);
-  const bodyChanged = !head && (await progressBodyChanged(progressPath, sessionState.bodyHash));
+  const bodyChanged = !meta.head && (await progressBodyChanged(progressPath, sessionState.bodyHash));
   const worked = madeCommits || treeChanged || bodyChanged;
   const warnings: string[] = [];
   const markdown = await fs.readFile(progressPath, "utf-8");
@@ -670,7 +695,7 @@ export async function handleStop(event: HookEvent, options: HandleStopOptions = 
     const id = event.session_id;
     try {
       if (!worked) await restoreHandoff(progressPath, markdown, sessionState, id);
-      else if (!await bestEffortRecordSessionEnd(cwd, progressPath, id, markdown, tree, options.provider)) {
+      else if (!await bestEffortRecordSessionEnd(cwd, progressPath, id, markdown, meta, worktree, options.provider)) {
         throw new Error("Checkpoint write failed");
       }
       // Acknowledge the tree and note together. Older edits cannot satisfy
@@ -681,9 +706,9 @@ export async function handleStop(event: HookEvent, options: HandleStopOptions = 
         startedAt: new Date().toISOString(),
         bodyHash: bodyHash(markdown),
         acknowledgedSnapshot: sha256(extractSection(markdown, "Resume Snapshot")),
-        headAtStart: head,
+        headAtStart: meta.head,
         treeAtStart: tree,
-        reflogBytesAtStart: await headReflogSize(cwd)
+        reflogBytesAtStart: meta.inGit ? await headReflogSize(cwd, meta.reflogPath) : undefined
       });
     } catch {
       warnings.push("Checkpoint and handoff were not recorded; drift detection may be unavailable next session.");
@@ -800,7 +825,7 @@ export async function main(argv: string[]): Promise<number> {
   return result.code;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     () => process.exit(0)

@@ -211,15 +211,22 @@ export async function refreshProjectIndex(
   exclude: string[],
   options: ProjectIndexOptions = {}
 ): Promise<ProjectIndex & { diagnostics?: DiscoveryDiagnostics }> {
+  // Run the read-only filesystem walk outside the write lock so slow scans never block concurrent upserts.
+  const before = await readProjectIndex(options);
+  const { projects, diagnostics } = await discoverProjectsWithDiagnostics({ projectRoots, exclude });
   return enqueueWrite(indexJsonPath(options.homeDir), async () => {
-    const { projects, diagnostics } = await discoverProjectsWithDiagnostics({ projectRoots, exclude });
     const existing = await readProjectIndex(options);
+    const beforeByKey = new Map(before.projects.map((project) => [projectKey(project), project]));
+    const concurrentUpserts = existing.projects.filter((project) => {
+      const previous = beforeByKey.get(projectKey(project));
+      return !previous || !isDeepStrictEqual(previous, project);
+    });
     const kept: ProjectSummary[] = [];
     await mapWithConcurrency(existing.projects, 8, async project => {
       if (!isUnderRoots(project.progressPath, projectRoots)) {
         if (await stillVisible(project, diagnostics)) kept.push(project);
       } else if (isUnderRoots(project.progressPath, diagnostics.unreadableDirectories) ||
-                 diagnostics.unreadableFiles.includes(project.progressPath)) {
+                 diagnostics.unreadableFiles.some((file) => samePath(file, project.progressPath))) {
         // Keep the last known summary for unavailable configured roots.
         kept.push(project);
       }
@@ -232,7 +239,7 @@ export async function refreshProjectIndex(
       updatedAt,
       lastFullScanAt: partial ? existing.lastFullScanAt : updatedAt,
       scannedRoots: partial ? undefined : scanRoots(projectRoots),
-      projects: mergeProjects(kept, projects)
+      projects: mergeProjects(mergeProjects(kept, projects), concurrentUpserts)
     };
     await writeProjectIndex(updated, options);
     if (partial) {

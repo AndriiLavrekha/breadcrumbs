@@ -4,38 +4,102 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { sha256 } from "./hash.js";
 
+const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+const CROSS_USER_STALE_MS = 60_000;
+
 function code(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException).code;
 }
 
-async function release(dir: string, owner?: string): Promise<void> {
+async function retryTransient(fn: () => Promise<void>, attempts = 5): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await fn();
+      return;
+    } catch (error) {
+      if (attempt >= attempts || !TRANSIENT_FS_CODES.has(code(error) ?? "")) throw error;
+      await delay(10);
+    }
+  }
+}
+
+async function ensureLockRoot(): Promise<string> {
+  if (process.platform === "win32" || typeof process.getuid !== "function") {
+    const root = path.join(os.tmpdir(), "breadcrumbs-locks");
+    await fs.mkdir(root, { recursive: true });
+    return root;
+  }
+  const uid = process.getuid();
+  const root = path.join(os.tmpdir(), `breadcrumbs-locks-${uid}`);
+  await fs.mkdir(root, { recursive: true, mode: 0o700 });
+  let stat = await fs.lstat(root);
+  if (!stat.isDirectory()) throw new Error(`Lock directory is not a regular directory: ${root}`);
+  if (stat.uid !== uid) throw new Error(`Lock directory is not owned by current user: ${root}`);
+  if ((stat.mode & 0o077) !== 0) {
+    await fs.chmod(root, 0o700).catch(() => undefined);
+    stat = await fs.lstat(root);
+    if ((stat.mode & 0o077) !== 0) {
+      const tmpStat = await fs.stat(os.tmpdir()).catch(() => undefined);
+      // On shared POSIX /tmp (sticky/world-writable), refuse an exposed lock directory.
+      if (!tmpStat || (tmpStat.mode & 0o1000) !== 0 || (tmpStat.mode & 0o002) !== 0) {
+        throw new Error(`Lock directory has unsafe permissions: ${root}`);
+      }
+    }
+  }
+  return root;
+}
+
+async function release(dir: string, owner?: string, bestEffort = false): Promise<void> {
   // Only unlink the observed owner's unique marker. A successor's directory is nonempty.
-  if (owner) await fs.rm(path.join(dir, owner), { force: true });
+  if (owner) {
+    try {
+      await retryTransient(() => fs.rm(path.join(dir, owner), { force: true }));
+    } catch (error) {
+      if (!bestEffort) throw error;
+    }
+  }
   try {
-    await fs.rmdir(dir);
+    await retryTransient(() => fs.rmdir(dir));
   } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
+    if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) return;
+    if (!bestEffort) throw error;
   }
 }
 
 async function reclaimIfDead(dir: string): Promise<void> {
-  const entries = await fs.readdir(dir).catch((error) => {
-    if (code(error) !== "ENOENT") throw error;
-    return [];
-  });
-  if (!entries.length) return release(dir);
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dir);
+  } catch (error) {
+    const errCode = code(error) ?? "";
+    if (errCode === "ENOENT" || TRANSIENT_FS_CODES.has(errCode)) return;
+    throw error;
+  }
+  if (!entries.length) return release(dir, undefined, true);
   const [owner] = entries;
   if (entries.length !== 1 || !/^\d+-[a-zA-Z0-9]+$/.test(owner)) throw new Error(`Invalid write lock: ${dir}`);
   try {
     process.kill(Number(owner.split("-")[0]), 0);
   } catch (error) {
-    if (code(error) === "ESRCH") await release(dir, owner);
+    const errCode = code(error);
+    if (errCode === "ESRCH") {
+      await release(dir, owner, true);
+    } else if (errCode === "EPERM") {
+      // Another OS user now owns this PID, so it cannot be our same-user writer.
+      try {
+        const stat = await fs.stat(path.join(dir, owner));
+        if (Date.now() - stat.mtimeMs > CROSS_USER_STALE_MS) await release(dir, owner, true);
+      } catch (statError) {
+        if (code(statError) !== "ENOENT" && !TRANSIENT_FS_CODES.has(code(statError) ?? "")) throw statError;
+      }
+    }
   }
 }
 
 // Publish a nonempty directory in one rename. A crash cannot leave an ownerless acquisition.
 export async function withWriteLock<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const dir = path.join(os.tmpdir(), `breadcrumbs-${sha256(key)}.lock`);
+  const lockRoot = await ensureLockRoot();
+  const dir = path.join(lockRoot, `breadcrumbs-${sha256(key)}.lock`);
   const staged = await fs.mkdtemp(dir + "-");
   const owner = `${process.pid}-${staged.slice(-6)}`;
   let acquired = false;
@@ -47,7 +111,7 @@ export async function withWriteLock<T>(key: string, task: () => Promise<T>): Pro
         await fs.rename(staged, dir);
         acquired = true;
       } catch (error) {
-        if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(code(error) ?? "")) throw error;
+        if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "")) throw error;
         if (Date.now() >= deadline) throw new Error(`Timed out waiting for a write to ${key}`);
         await reclaimIfDead(dir);
         await delay(10);
@@ -55,6 +119,6 @@ export async function withWriteLock<T>(key: string, task: () => Promise<T>): Pro
     }
     return await task();
   } finally {
-    await release(acquired ? dir : staged, owner);
+    await release(acquired ? dir : staged, owner, true);
   }
 }

@@ -1,11 +1,11 @@
 import { promises as fs } from "node:fs";
 import { PendingCompactionError, UnsupportedSchemaError, withProgressWrite } from "../compact-write.js";
-import { pathToFileURL } from "node:url";
 import { McpServer, StdioServerTransport, z } from "./runtime.js";
 import { DEFAULT_DISCOVERY_EXCLUDES, discoverProjects, rootsFromEnv } from "./discovery.js";
 import { matchesProgressPath, readProjectIndex, refreshProjectIndex, rootsHint, samePath, scanRoots, upsertIndexedProject } from "./index.js";
 import { extractSection, parseFrontmatter, parseProjectSummary, sectionContent } from "./markdown.js";
-import { readUtf8 } from "../fs-util.js";
+import { isMainModule, readUtf8 } from "../fs-util.js";
+import { findSecretLabels } from "../hook/validator.js";
 import { sha256 } from "../hash.js";
 import { buildResume, completionIssues } from "../resume.js";
 import path from "node:path";
@@ -615,6 +615,10 @@ export async function saveProgress(input: Record<string, unknown>) {
   const warnings = completionIssues(full);
   if (warnings.length && strict && !exception) return errorResult("inconsistent_progress", warnings.join(" "),
     "Correct the handoff or supply a status and an explicit exception.");
+  const secretLabels = [...new Set(entries.flatMap(([, text]) => findSecretLabels(text)))];
+  if (secretLabels.length > 0) {
+    warnings.push(`Content may contain secret-like values (${secretLabels.join(", ")}); remove them if unintended.`);
+  }
   const done = operations.Done ? foldDoneSection(sectionContent(full, "Done") ?? "") : undefined;
   if (done && done.kept.replace(/\r\n/g, "\n").length > MAX_SECTION_CONTENT_LENGTH) {
     return invalidRequest("Done would exceed the section budget after safe folding. Shorten it or archive older evidence first.");
@@ -640,8 +644,16 @@ export async function saveProgress(input: Record<string, unknown>) {
     });
   } catch (error) {
     if (error instanceof PendingCompactionError || error instanceof UnsupportedSchemaError) return invalidRequest(error.message);
-    if (!(error instanceof ProgressConflictError)) throw error;
-    const current = await readUtf8(progressPath);
+    if (!(error instanceof ProgressConflictError)) {
+      return errorResult("write_failed", error instanceof Error ? error.message : String(error), "Fix the issue and retry.");
+    }
+    let current: string;
+    try {
+      current = await readUtf8(progressPath);
+    } catch (readError) {
+      const detail = readError instanceof Error ? readError.message : String(readError);
+      return errorResult("conflict", `Progress file changed on disk and could not be reread: ${detail}`, "Check that the file exists and is valid UTF-8, then retry.");
+    }
     if (!isExplicitPath(project) && !isIndexable(parseProjectSummary(current))) {
       return invalidRequest("Project visibility changed. Verify the checkout and pass an exact path.");
     }
@@ -749,6 +761,6 @@ export async function main(): Promise<void> {
   await server.connect(transport);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   await main();
 }

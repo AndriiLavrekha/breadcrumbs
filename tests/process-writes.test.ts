@@ -3,8 +3,9 @@ import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { enqueueWrite, writeTextAtomic } from "../src/fs-util.js";
+import { withWriteLock } from "../src/write-lock.js";
 import { listProjectTrackingStates, setProjectTrackingState } from "../src/project-state.js";
 import { readProjectIndex } from "../src/mcp/index.js";
 
@@ -75,5 +76,52 @@ describe("independent local writers", () => {
     await fs.writeFile(file, "first", { mode: 0o600 });
     await writeTextAtomic(file, "next");
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it("retries transient EBUSY rename errors on Windows", async () => {
+    if (process.platform !== "win32") return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-ebusy-"));
+    const file = path.join(dir, "target.txt");
+    const rename = fs.rename.bind(fs);
+    let attempts = 0;
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (String(to) === file && attempts++ === 0) {
+        const error = new Error("busy") as NodeJS.ErrnoException;
+        error.code = "EBUSY";
+        throw error;
+      }
+      return rename(from, to);
+    });
+    try {
+      await writeTextAtomic(file, "recovered");
+      expect(await fs.readFile(file, "utf-8")).toBe("recovered");
+      expect(attempts).toBe(2);
+    } finally {
+      spy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not fail a completed write when releasing the lock hits transient EBUSY", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-lock-ebusy-"));
+    const key = path.join(dir, "item.json");
+    const rmdir = fs.rmdir.bind(fs);
+    let attempts = 0;
+    const spy = vi.spyOn(fs, "rmdir").mockImplementation(async (target) => {
+      if (attempts++ < 2) {
+        const error = new Error("busy") as NodeJS.ErrnoException;
+        error.code = "EBUSY";
+        throw error;
+      }
+      return rmdir(target);
+    });
+    try {
+      const result = await withWriteLock(key, async () => "ok");
+      expect(result).toBe("ok");
+      expect(attempts).toBeGreaterThanOrEqual(2);
+    } finally {
+      spy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

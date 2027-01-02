@@ -3,12 +3,35 @@ import path from "node:path";
 import { readUtf8 } from "../fs-util.js";
 import { parseProjectSummary } from "./markdown.js";
 import { isIndexable } from "./schema.js";
-export const DEFAULT_DISCOVERY_EXCLUDES = [".git", "node_modules", "vendor", ".cache", ".venv", "dist"];
+export const DEFAULT_DISCOVERY_EXCLUDES = [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".cache",
+    ".venv",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    "venv",
+    "coverage",
+    "out",
+    ".gradle",
+    "Pods",
+    "bin",
+    "obj",
+    ".turbo"
+];
 export function rootsFromEnv(value = process.env.PROJECT_PROGRESS_ROOTS) {
     return (value ?? "")
         .split(";")
         .map((root) => root.trim())
         .filter((root) => root.length > 0);
+}
+function pathKey(value) {
+    return process.platform === "win32" ? value.toLowerCase() : value;
 }
 export async function mapWithConcurrency(items, limit, run) {
     let next = 0;
@@ -24,9 +47,16 @@ export async function discoverProjectsWithDiagnostics(config) {
     const exclude = new Set(config.exclude);
     const diagnostics = { skippedRoots: [], unreadableDirectories: [], unreadableFiles: [] };
     const projects = [];
-    const roots = new Map(config.projectRoots.map((root) => [path.resolve(root), root]));
+    // Deduplicate using normalized keys while keeping case-preserved paths for output and diagnostics.
+    const roots = new Map();
+    for (const root of config.projectRoots) {
+        const resolved = path.resolve(root);
+        const key = pathKey(resolved);
+        if (!roots.has(key))
+            roots.set(key, { dir: resolved, raw: root });
+    }
     const seen = new Set(roots.keys());
-    let directories = [...seen];
+    let directories = [...roots.values()].map((entry) => entry.dir);
     // Limit the whole traversal, not each recursive branch independently.
     while (directories.length) {
         const next = [];
@@ -37,8 +67,9 @@ export async function discoverProjectsWithDiagnostics(config) {
             }
             catch {
                 diagnostics.unreadableDirectories.push(dir);
-                if (roots.has(dir))
-                    diagnostics.skippedRoots.push(roots.get(dir));
+                const rootEntry = roots.get(pathKey(dir));
+                if (rootEntry)
+                    diagnostics.skippedRoots.push(rootEntry.raw);
                 return;
             }
             if (entries.some(entry => entry.name === ".breadcrumbs-ignore"))
@@ -59,9 +90,12 @@ export async function discoverProjectsWithDiagnostics(config) {
                             diagnostics.unreadableFiles.push(progressPath);
                     }
                 }
-                else if (!seen.has(fullPath)) {
-                    seen.add(fullPath);
-                    next.push(fullPath);
+                else {
+                    const key = pathKey(fullPath);
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        next.push(fullPath);
+                    }
                 }
             }
         });

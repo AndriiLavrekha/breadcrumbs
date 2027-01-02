@@ -37,13 +37,29 @@ describe("plugin manifests", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("runs the packaged CLI through npm-style executable symlinks", async () => {
+  it.skipIf(process.platform === "win32")("runs the packaged CLI, MCP server, and hook adapter through symlinks", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "breadcrumbs-bin-"));
     const executable = path.join(directory, "breadcrumbs");
+    const mcpLink = path.join(directory, "server.js");
+    const hookLink = path.join(directory, "cc-adapter.js");
     try {
       await fs.symlink(path.join(root, "dist/src/cli.js"), executable);
       const output = execFileSync(process.execPath, [executable, "help"], { cwd: directory, encoding: "utf-8" });
       expect(output).toMatch(/^Breadcrumbs\r?\n/);
+
+      await fs.symlink(path.join(root, "dist/src/mcp/server.js"), mcpLink);
+      const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n";
+      const mcpOut = execFileSync(process.execPath, [mcpLink], { cwd: directory, input, encoding: "utf-8", timeout: 5000 });
+      expect(JSON.parse(mcpOut).result.tools).toContainEqual(expect.objectContaining({ name: "read_project_progress" }));
+
+      await fs.symlink(path.join(root, "dist/src/hook/cc-adapter.js"), hookLink);
+      const hookOut = execFileSync(process.execPath, [hookLink, "session-start"], {
+        cwd: directory,
+        input: JSON.stringify({ cwd: directory }),
+        encoding: "utf-8",
+        timeout: 5000
+      });
+      expect(hookOut).toContain("SessionStart");
     } finally {
       await fs.rm(directory, { recursive: true, force: true });
     }

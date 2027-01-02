@@ -1,6 +1,37 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { withWriteLock } from "./write-lock.js";
+
+const WIN_RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const WIN_RENAME_DELAYS_MS = [10, 20, 40, 80];
+
+export function isMainModule(metaUrl: string, argv1 = process.argv[1]): boolean {
+  if (!argv1) return false;
+  try {
+    return metaUrl === pathToFileURL(realpathSync(argv1)).href;
+  } catch {
+    return metaUrl === pathToFileURL(argv1).href;
+  }
+}
+
+async function renameWithWindowsRetry(from: string, to: string): Promise<void> {
+  if (process.platform !== "win32") {
+    await fs.rename(from, to);
+    return;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (attempt >= WIN_RENAME_DELAYS_MS.length || !WIN_RENAME_RETRY_CODES.has(code)) throw error;
+      await delay(WIN_RENAME_DELAYS_MS[attempt]);
+    }
+  }
+}
 
 // Keep a BOM so the hash covers every byte. Never persist lossy replacement characters.
 export async function readUtf8(filePath: string): Promise<string> {
@@ -59,7 +90,7 @@ export async function writeTextAtomic(filePath: string, text: string, createOnly
     await fs.writeFile(tempPath, text, { flag: "wx", mode: stat ? stat.mode & 0o777 : 0o600 });
     // A hard link publishes a complete new file without replacing a concurrent creator.
     if (createOnly) await fs.link(tempPath, filePath);
-    else await fs.rename(tempPath, filePath);
+    else await renameWithWindowsRetry(tempPath, filePath);
   } finally {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
   }

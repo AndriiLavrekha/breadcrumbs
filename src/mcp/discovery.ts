@@ -9,7 +9,27 @@ export interface DiscoveryConfig {
   exclude: string[];
 }
 
-export const DEFAULT_DISCOVERY_EXCLUDES = [".git", "node_modules", "vendor", ".cache", ".venv", "dist"];
+export const DEFAULT_DISCOVERY_EXCLUDES = [
+  ".git",
+  "node_modules",
+  "vendor",
+  ".cache",
+  ".venv",
+  "dist",
+  "build",
+  "target",
+  ".next",
+  ".nuxt",
+  "__pycache__",
+  "venv",
+  "coverage",
+  "out",
+  ".gradle",
+  "Pods",
+  "bin",
+  "obj",
+  ".turbo"
+];
 
 export function rootsFromEnv(value = process.env.PROJECT_PROGRESS_ROOTS): string[] {
   return (value ?? "")
@@ -29,6 +49,10 @@ export interface DiscoveryResult {
   diagnostics: DiscoveryDiagnostics;
 }
 
+function pathKey(value: string): string {
+  return process.platform === "win32" ? value.toLowerCase() : value;
+}
+
 export async function mapWithConcurrency<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -44,9 +68,15 @@ export async function discoverProjectsWithDiagnostics(config: DiscoveryConfig): 
   const exclude = new Set(config.exclude);
   const diagnostics: DiscoveryDiagnostics = { skippedRoots: [], unreadableDirectories: [], unreadableFiles: [] };
   const projects: ProjectSummary[] = [];
-  const roots = new Map(config.projectRoots.map((root) => [path.resolve(root), root]));
+  // Deduplicate using normalized keys while keeping case-preserved paths for output and diagnostics.
+  const roots = new Map<string, { dir: string; raw: string }>();
+  for (const root of config.projectRoots) {
+    const resolved = path.resolve(root);
+    const key = pathKey(resolved);
+    if (!roots.has(key)) roots.set(key, { dir: resolved, raw: root });
+  }
   const seen = new Set(roots.keys());
-  let directories = [...seen];
+  let directories = [...roots.values()].map((entry) => entry.dir);
 
   // Limit the whole traversal, not each recursive branch independently.
   while (directories.length) {
@@ -57,7 +87,8 @@ export async function discoverProjectsWithDiagnostics(config: DiscoveryConfig): 
         entries = await fs.readdir(dir, { withFileTypes: true });
       } catch {
         diagnostics.unreadableDirectories.push(dir);
-        if (roots.has(dir)) diagnostics.skippedRoots.push(roots.get(dir)!);
+        const rootEntry = roots.get(pathKey(dir));
+        if (rootEntry) diagnostics.skippedRoots.push(rootEntry.raw);
         return;
       }
 
@@ -73,9 +104,12 @@ export async function discoverProjectsWithDiagnostics(config: DiscoveryConfig): 
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") diagnostics.unreadableFiles.push(progressPath);
           }
-        } else if (!seen.has(fullPath)) {
-          seen.add(fullPath);
-          next.push(fullPath);
+        } else {
+          const key = pathKey(fullPath);
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(fullPath);
+          }
         }
       }
     });

@@ -202,6 +202,37 @@ describe("project index", () => {
     expect(await fs.readFile(indexMarkdownPath(homeDir), "utf-8")).toContain("| Gamma |");
   });
 
+  it("preserves a concurrent upsert that lands while refreshProjectIndex is scanning", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-concurrent-"));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-scan-root-"));
+    const concurrent = summary({
+      project: "DuringScan",
+      progressPath: path.join(homeDir, "during", "project-progress", "Progress.md"),
+      path: path.join(homeDir, "during")
+    });
+    await refreshProjectIndex([], [], { homeDir });
+
+    const readdir = fs.readdir.bind(fs);
+    let injected = false;
+    const origReaddir = fs.readdir;
+    (fs as { readdir: typeof fs.readdir }).readdir = (async (dir: unknown, options?: unknown) => {
+      if (!injected && String(dir) === path.resolve(root)) {
+        injected = true;
+        await upsertIndexedProject(concurrent, { homeDir });
+      }
+      return readdir(dir as never, options as never);
+    }) as typeof fs.readdir;
+    try {
+      const refreshed = await refreshProjectIndex([root], [".git", "node_modules"], {
+        homeDir,
+        now: new Date("2020-01-01T00:00:00Z")
+      });
+      expect(refreshed.projects.map((p) => p.project)).toContain("DuringScan");
+    } finally {
+      (fs as { readdir: typeof fs.readdir }).readdir = origReaddir;
+    }
+  });
+
   it("merges relative and absolute references to the same progress file", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "pp-index-path-"));
     const file = path.join("demo", "project-progress", "Progress.md");

@@ -1223,4 +1223,40 @@ describe("MCP server file-backed tools", () => {
       expect((await readProjectIndex()).projects.map((project) => project.progressPath)).toContain(resolution.project!.progressPath);
     });
   });
+
+  it("warns without blocking when update_project_progress writes secret-like content, even in strict mode", async () => {
+    const { summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const clean = await callTool("update_project_progress", { project: "FileDemo", section: "Next Action", content: "Ship the release." });
+      expect(clean.isError).toBe(false);
+      expect((clean.structuredContent as { warnings?: string[] }).warnings ?? []).toEqual([]);
+
+      const warned = await callTool("update_project_progress", {
+        project: "FileDemo",
+        section: "Next Action",
+        content: "Fix AKIAIOSFODNN7EXAMPLE leak.",
+        strict: true
+      });
+      expect(warned.isError).toBe(false);
+      expect((warned.structuredContent as { warnings?: string[] }).warnings?.some((w) => w.includes("AWS access key"))).toBe(true);
+    });
+  });
+
+  it("returns structured write_failed errorResult when writeFileAtomic hits an unexpected error", async () => {
+    const { file, summary } = await projectOnDisk();
+    await withIndex([summary], async () => {
+      const rename = fs.rename.bind(fs);
+      const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (String(to) === file) throw new Error("disk full");
+        return rename(from, to);
+      });
+      try {
+        const result = await callTool("update_project_progress", { project: "FileDemo", section: "Next Action", content: "New" });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({ error: { code: "write_failed", message: "disk full" } });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
 });

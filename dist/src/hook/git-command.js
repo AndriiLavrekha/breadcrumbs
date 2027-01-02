@@ -9,6 +9,10 @@ const LONG_COMMIT_OPTIONS_WITH_VALUE = new Set([
 ]);
 // Short commit options whose value is the rest of the token, or the next token when the option ends the group.
 const SHORT_COMMIT_VALUE_OPTIONS = "mFCct";
+function isUnquotedEscapeTarget(char) {
+    return /\s/.test(char) || char === "'" || char === "\"" || char === "\\" ||
+        SEPARATORS.has(char) || char === "$" || char === "*" || char === "?";
+}
 function splitSegments(command) {
     const segments = [];
     let tokens = [];
@@ -47,7 +51,14 @@ function splitSegments(command) {
             inToken = true;
         }
         else if (char === "\\" && i + 1 < command.length) {
-            token += command[++i];
+            const next = command[i + 1];
+            if (isUnquotedEscapeTarget(next)) {
+                token += next;
+                i++;
+            }
+            else {
+                token += char;
+            }
             inToken = true;
         }
         else if (SEPARATORS.has(char)) {
@@ -65,7 +76,7 @@ function splitSegments(command) {
     return segments;
 }
 function isGit(token) {
-    return /(^|[\\/])git(\.exe)?$/.test(token);
+    return /(^|[\\/])git(\.exe)?$/i.test(token);
 }
 function readCommit(args, target, adds) {
     const result = { ...target, stagesTracked: false, adds: [...adds] };

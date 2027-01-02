@@ -61,14 +61,27 @@ export async function writeCompaction(dir, sources, plan, written) {
         const moving = !!plan.run || plan.folded.length > 0;
         const archive = moving || pending !== undefined ? await optionalText(path.join(dir, "Archive.md")) : undefined;
         const digest = archive === undefined ? null : sha256(archive);
-        const receipt = pending === undefined ? undefined : JSON.parse(pending);
+        const conflict = new Error(`Interrupted compaction: preserve Archive.md, the source notes and ${receiptPath}. Reconcile any manual edits. Retry with the original CLI version and the same compact options.`);
+        let receipt;
+        if (pending !== undefined) {
+            try {
+                const parsed = JSON.parse(pending);
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+                    throw conflict;
+                receipt = parsed;
+            }
+            catch {
+                throw conflict;
+            }
+        }
         const hashes = Object.fromEntries([...outputs].map(([name, output]) => [
             name, { before: sha256(sources.get(name).raw), after: sha256(output) }
         ]));
         if (pending !== undefined) {
-            const conflict = new Error(`Interrupted compaction: preserve Archive.md, the source notes and ${receiptPath}. Reconcile any manual edits. Retry with the original CLI version and the same compact options.`);
-            if (!receipt?.sources || !receipt.after || (digest !== receipt.after && digest !== receipt.before))
+            if (!receipt?.sources || typeof receipt.sources !== "object" || Array.isArray(receipt.sources) ||
+                typeof receipt.after !== "string" || !receipt.after || (digest !== receipt.after && digest !== receipt.before)) {
                 throw conflict;
+            }
             for (const name of COMPACT_FILES) {
                 const previous = receipt.sources[name];
                 const change = hashes[name];

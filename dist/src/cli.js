@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { promises as fs, realpathSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { validateProgressFile } from "./hook/validator.js";
-import { enqueueWrite, pathExists, readUtf8 } from "./fs-util.js";
+import { enqueueWrite, isMainModule, pathExists, readUtf8 } from "./fs-util.js";
 import { rootsFromEnv } from "./mcp/discovery.js";
 import { indexDir, isUnderRoots, upsertIndexedProject } from "./mcp/index.js";
 import { main as runMcpServer } from "./mcp/server.js";
@@ -201,7 +200,7 @@ export async function readStatus(options = {}) {
     const projectProgress = path.join(options.cwd ?? process.cwd(), "project-progress", "Progress.md");
     return agent === "hermes"
         ? hermesStatus(options, projectProgress)
-        : fileProviderStatus(agent, homeDirectory(options), options, projectProgress);
+        : fileProviderStatus(agent, homeDirectory(options), options, projectProgress, true);
 }
 function printInstalled(result, mcpOnly) {
     const message = result.agent === "hermes"
@@ -923,7 +922,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
     throw new Error(`Unknown command: ${parsed.command}\n\n${helpText()}`);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (isMainModule(import.meta.url)) {
     runCli().then((code) => {
         process.exitCode = code;
     }).catch((error) => {
