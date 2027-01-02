@@ -30,7 +30,7 @@ Run the checks for a provider only where its column says yes. Mark the rest `N/A
 
 ## 1. Prepare once per release
 
-Use a dedicated shell. Build in the release checkout, then use an absolute path to the exact archive from the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md#release-process). Set `PACKAGE_TGZ` to that file and `BC_TEST` to a new disposable directory outside the checkout and the system temp directory. On Windows, use native Windows paths for native clients and a disposable OS account if a host ignores profile overrides.
+Use a dedicated shell. Build in the release checkout, then use an absolute path to the exact archive from the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0/AGENTS.md#release-process). Set `PACKAGE_TGZ` to that file and `BC_TEST` to a new disposable directory outside the checkout and the system temp directory. On Windows, use native Windows paths for native clients and a disposable OS account if a host ignores profile overrides.
 
 ```bash
 : "${PACKAGE_TGZ:?Set the path to the verified archive}"

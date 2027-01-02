@@ -1,6 +1,6 @@
 # Breadcrumbs
 
-[![Version](https://img.shields.io/badge/version-0.11.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.11.0)
+[![Version](https://img.shields.io/badge/version-0.12.0-informational?style=flat-square)](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.12.0)
 [![npm](https://img.shields.io/npm/v/@andriilavrekha/breadcrumbs?style=flat-square)](https://www.npmjs.com/package/@andriilavrekha/breadcrumbs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
@@ -13,7 +13,7 @@
 <a id="why"></a>
 <a id="features"></a>
 
-> **Release candidate 0.12.0-rc.1** adds guarded handoffs, local task claims and recovery checks. Stable remains 0.11.0. Use a fresh, isolated profile to test the candidate. Existing managed installations retain their active runtime. Once the candidate is published, use `npx @andriilavrekha/breadcrumbs@0.12.0-rc.1 install`. For a local archive and migration limits, see [candidate notes](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/RELEASE_NOTES_v0.12.0-rc.1.md).
+> **Breadcrumbs 0.12.0 is now stable.** It adds guarded cross-agent handoffs, local task claims, offline workflow commands, recovery checks, and reliability/performance hardening. See [v0.12.0 release notes](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0/RELEASE_NOTES_v0.12.0.md).
 
 ## Quick start
 
@@ -269,10 +269,10 @@ This command downloads the latest stable archive.
 npx --yes --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/latest/download/breadcrumbs.tgz breadcrumbs install
 ```
 
-To test [v0.12.0-rc.1](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.12.0-rc.1) after prerelease publication, pin its versioned archive in an isolated profile.
+To pin [v0.12.0](https://github.com/AndriiLavrekha/breadcrumbs/releases/tag/v0.12.0) directly:
 
 ```sh
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs install
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs install
 ```
 
 </details>
@@ -322,7 +322,7 @@ Removing a Claude marketplace can delete plugin data. Back up anything you need 
 
 ## Contributing
 
-See [repository and release instructions](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md), [testing scenarios](TESTING.md), [manual release checks](MANUAL_TESTING.md) and the [agent self-test](agent-instructions/SELF-TEST.md).
+See [repository and release instructions](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0/AGENTS.md), [testing scenarios](TESTING.md), [manual release checks](MANUAL_TESTING.md) and the [agent self-test](agent-instructions/SELF-TEST.md).
 
 ## License
 

@@ -4,26 +4,26 @@ Use a separate shell with disposable profiles for each host. Follow the [manual 
 
 ## Five-host picker
 
-In disposable homes, run `npx @andriilavrekha/breadcrumbs@0.12.0-rc.1 install` after publication or use the packed candidate before publication. Confirm that the picker lists Claude Code, Codex, Gemini (agy), Grok Build and Hermes in that order. The `gemini` executable alone must not select `agy`. Select the two new agents, restart both and check `agy mcp list`, `grok mcp list` and `grok mcp list-tools breadcrumbs`. Confirm six tools and verify the skill in each host. Run `npx @andriilavrekha/breadcrumbs@0.12.0-rc.1 uninstall -g agy` and repeat for `-g grok`. Check that unrelated servers and user instructions remain.
+In disposable homes, run `npx @andriilavrekha/breadcrumbs@0.12.0 install` after publication or use the packed candidate before publication. Confirm that the picker lists Claude Code, Codex, Gemini (agy), Grok Build and Hermes in that order. The `gemini` executable alone must not select `agy`. Select the two new agents, restart both and check `agy mcp list`, `grok mcp list` and `grok mcp list-tools breadcrumbs`. Confirm six tools and verify the skill in each host. Run `npx @andriilavrekha/breadcrumbs@0.12.0 uninstall -g agy` and repeat for `-g grok`. Check that unrelated servers and user instructions remain.
 
 ## Preflight
 
 For the public npm check, use a clean directory, a fresh npm cache and disposable host profiles. Run the command below without a local package or a global Breadcrumbs installation. Confirm that the picker opens with detected agents checked. Move with the arrow keys and press Space to toggle a checkbox. Confirm that unavailable rows are skipped. Press Esc and check that nothing was installed. Run the command again, select an agent, press Enter, and check that `breadcrumbs status` reports the published version in a fresh home after following the PATH instructions.
 
 ```sh
-npx @andriilavrekha/breadcrumbs@0.12.0-rc.1 install
+npx @andriilavrekha/breadcrumbs@0.12.0 install
 ```
 
 Use the versioned GitHub commands below after the GitHub prerelease is public. Before publication use the local archive from the candidate notes. The stable npm entry remains `npx @andriilavrekha/breadcrumbs install`.
 
 ```bash
 # Claude Code
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs install -g claude --verify
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs doctor
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs install -g claude --verify
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs doctor
 
 # Codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs install -g codex --verify
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs doctor -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs install -g codex --verify
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs doctor -g codex
 ```
 
 For native Codex plugin testing, also check `codex plugin list`, then start a new Codex session and review the bundled `breadcrumbs` hooks in `/hooks` if marked untrusted.
@@ -42,12 +42,12 @@ Expected: `doctor_ok: true`, bootstrap instructions installed, MCP config instal
 ## Scenario 1A: Opted-Out Project Stays Quiet
 
 1. Pick/create a project without `project-progress/`.
-2. `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs state set /path/to/repo --state opted-out`
+2. `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs state set /path/to/repo --state opted-out`
 3. New Codex session in that repo, ask a normal multi-step request.
 
 **Expected:** `SessionStart` injects no initialization guidance; agent doesn't re-ask unless you invoke the skill or reset state; `project-progress/` stays absent.
 
-Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs state reset /path/to/repo`
+Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs state reset /path/to/repo`
 
 ## Scenario 2: Existing Project Without Progress Tracker
 
@@ -70,7 +70,7 @@ Reset after: `npx --allow-remote=root --package=https://github.com/AndriiLavrekh
 ## Scenario 4: MCP Project Index
 
 ```bash
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs install-mcp --roots "C:/path/to/projects"
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs install-mcp --roots "C:/path/to/projects"
 ```
 
 Ask the agent: `Use the Breadcrumbs MCP tools to refresh projects, then list active and blocked projects.`
@@ -99,7 +99,7 @@ After `npm run build`, run the adapter directly with JSON input:
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-uninitialized","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 
 # Opted-out repo — expect no stdout
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs state set C:/path/to/uninitialized-repo --state opted-out
 '{"cwd":"C:/path/to/uninitialized-repo","session_id":"smoke-optout","source":"startup"}' | node dist/src/hook/cc-adapter.js session-start
 ```
 
@@ -120,12 +120,12 @@ Ask the agent to do a small task.
 
 ```bash
 # Claude Code
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs uninstall
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs status
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs uninstall
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs status
 
 # Codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs uninstall -g codex
-npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0-rc.1/andriilavrekha-breadcrumbs-0.12.0-rc.1.tgz breadcrumbs status -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs uninstall -g codex
+npx --allow-remote=root --package=https://github.com/AndriiLavrekha/breadcrumbs/releases/download/v0.12.0/andriilavrekha-breadcrumbs-0.12.0.tgz breadcrumbs status -g codex
 ```
 
 **Expected:** managed bootstrap block and MCP config removed; Codex skill removed (Codex uninstall); project-local `project-progress/` folders untouched.

@@ -1,6 +1,6 @@
 # Release Checklist
 
-Follow the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0-rc.1/AGENTS.md#release-process) and [host checks](MANUAL_TESTING.md). Copy the following checks for each release. Keep final public verification in the handoff so the tagged commit and tested archive stay unchanged.
+Follow the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blob/v0.12.0/AGENTS.md#release-process) and [host checks](MANUAL_TESTING.md). Copy the following checks for each release. Keep final public verification in the handoff so the tagged commit and tested archive stay unchanged.
 
 - [ ] Confirm scope, permissions, clean main baseline, unused version, tag and npm dist-tag.
 - [ ] Synchronize all six version fields. Update the notice, badge, installation examples, release notes and host matrix.
@@ -12,6 +12,19 @@ Follow the [release procedure](https://github.com/AndriiLavrekha/breadcrumbs/blo
 - [ ] Verify the GitHub release flags, latest endpoint, downloaded digests, tagged Hermes skill and public MCP handshake.
 - [ ] Publish the same archive with public access and the intended npm dist-tag when authorized. Verify the public tarball digest and a fresh anonymous install.
 - [ ] Record release links, SHA, checksum, test results and outstanding actions. Clean only disposable files.
+
+## Breadcrumbs v0.12.0 stable
+
+2 January 2027 · Prepared from `fix/reliability-and-perf` (branched from `origin/main` at `7bffd02`, v0.12.0-rc.1) with commit `5d50bdb` adding reliability, lock, symlink, validation, and hook performance hardening.
+
+### Local results
+
+- Windows, Node.js v24.20.0, npm 11.19.0, `PROJECT_PROGRESS_ROOTS` unset.
+- `npm ci`, `npm run build`, `npm run typecheck`, `npm run bench:build` and `git diff --check` passed.
+- Full test suite: **37/37 test files passed — 895 passed, 4 skipped, 0 failed**. The 4 skipped checks are POSIX-only (symlinked CLI/MCP/hook/config files and POSIX file-mode preservation), covered by Ubuntu CI.
+- Clean rebuild determinism: all 36 files under `dist/` matched byte-for-byte SHA-256 across two consecutive builds from an empty output directory.
+- Packaged acceptance check (tarball extracted to a disposable path containing spaces with isolated profile homes and npm cache): verified package identity/version (`@andriilavrekha/breadcrumbs@0.12.0`), plugin manifests, three CLI bins, bundled MCP runtime, CLI `help`/`init`/`status`, and MCP stdio handshake (`initialize`, `tools/list` returning all 6 tools, `read_project_progress`, `update_project_progress`, and read-back).
+- Live signed-in host sessions (M2–M5), host-dispatched hooks (H1–H11), renewed hook trust and live Hermes profile sessions were not re-run for this release. See the v0.12.0-rc.1 and v0.11.0 sections below for prior local client evidence.
 
 ## Breadcrumbs v0.12.0-rc.1 candidate
 
